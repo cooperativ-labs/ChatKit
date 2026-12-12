@@ -19,7 +19,7 @@ final class ChatComposerLayoutTests: XCTestCase {
         uploading: Bool = false,
         slash: Bool = true,
         canStop: Bool = false,
-        dictation: ChatComposerLayout.Dictation = .notOffered
+        recording: ChatRecordingPhase = .notOffered
     ) -> ChatComposerLayout {
         let availability = availability ?? sendable
         return ChatComposerLayout(
@@ -31,7 +31,7 @@ final class ChatComposerLayoutTests: XCTestCase {
             isUploading: uploading,
             canUseSlashCommands: slash,
             canStop: canStop,
-            dictation: dictation
+            recording: recording
         )
     }
 
@@ -116,54 +116,54 @@ final class ChatComposerLayoutTests: XCTestCase {
 
     func testMicShowsWheneverTheBuildOffersDictation() {
         XCTAssertFalse(layout().showsMic, "A build without dictation shows no mic")
-        for state: ChatComposerLayout.Dictation in [.idle, .preparing, .listening, .transcribing, .unavailable] {
-            XCTAssertTrue(layout(dictation: state).showsMic, "\(state)")
+        for state: ChatRecordingPhase in [.idle, .preparing, .listening, .transcribing, .unavailable("No microphone")] {
+            XCTAssertTrue(layout(recording: state).showsMic, "\(state)")
         }
 
-        let failed = layout(dictation: .unavailable)
+        let failed = layout(recording: .unavailable("No microphone"))
         XCTAssertTrue(failed.micIsUnavailable, "A failed attempt reads as unavailable; a tap retries")
         XCTAssertFalse(failed.micIsBusy)
         XCTAssertTrue(failed.canSubmit, "A failed dictation does not hold the draft")
 
-        XCTAssertTrue(layout(dictation: .preparing).micIsBusy)
-        XCTAssertTrue(layout(dictation: .transcribing).micIsBusy)
-        XCTAssertFalse(layout(dictation: .idle).micIsBusy)
-        XCTAssertFalse(layout(dictation: .listening).micIsBusy, "Listening shows the record bar, not a spinner")
+        XCTAssertTrue(layout(recording: .preparing).micIsBusy)
+        XCTAssertTrue(layout(recording: .transcribing).micIsBusy)
+        XCTAssertFalse(layout(recording: .idle).micIsBusy)
+        XCTAssertFalse(layout(recording: .listening).micIsBusy, "Listening shows the record bar, not a spinner")
     }
 
     func testRecordBarReplacesTheFooterOnlyWhileListening() {
-        let listening = layout("draft so far", canStop: true, dictation: .listening)
+        let listening = layout("draft so far", canStop: true, recording: .listening)
         XCTAssertTrue(listening.showsRecordBar)
         XCTAssertFalse(listening.canSubmit, "Send/Queue is hidden with the footer and cannot fire")
         XCTAssertTrue(listening.showsMic, "The mic stays mounted beneath the bar so a held press survives the swap")
         XCTAssertTrue(listening.showsSend, "Send keeps its slot so the mic does not move under a held finger")
         XCTAssertTrue(listening.showsStop, "Stop for the running turn comes back with the footer")
 
-        for state: ChatComposerLayout.Dictation in [.notOffered, .idle, .preparing, .transcribing, .unavailable] {
-            XCTAssertFalse(layout(dictation: state).showsRecordBar, "\(state)")
+        for state: ChatRecordingPhase in [.notOffered, .idle, .preparing, .transcribing, .unavailable("No microphone")] {
+            XCTAssertFalse(layout(recording: state).showsRecordBar, "\(state)")
         }
     }
 
     func testNothingSendsOrQueuesWhileADictationHoldsTheDraft() {
-        for state: ChatComposerLayout.Dictation in [.preparing, .listening, .transcribing] {
-            XCTAssertFalse(layout("ready to go", sendable, dictation: state).canSubmit, "send while \(state)")
-            XCTAssertFalse(layout("later", queueable, dictation: state).canSubmit, "queue while \(state)")
-            XCTAssertFalse(layout("", files: 1, dictation: state).canSubmit, "file while \(state)")
+        for state: ChatRecordingPhase in [.preparing, .listening, .transcribing] {
+            XCTAssertFalse(layout("ready to go", sendable, recording: state).canSubmit, "send while \(state)")
+            XCTAssertFalse(layout("later", queueable, recording: state).canSubmit, "queue while \(state)")
+            XCTAssertFalse(layout("", files: 1, recording: state).canSubmit, "file while \(state)")
         }
-        let transcribing = layout("ready", sendable, dictation: .transcribing)
+        let transcribing = layout("ready", sendable, recording: .transcribing)
         XCTAssertTrue(transcribing.showsSend, "Send stays visible, disabled, while transcribing")
         XCTAssertEqual(transcribing.sendSymbol, "arrow.up")
 
-        XCTAssertTrue(layout("ready", sendable, dictation: .idle).canSubmit, "Idle dictation changes nothing")
-        XCTAssertTrue(layout("later", queueable, dictation: .idle).canSubmit)
+        XCTAssertTrue(layout("ready", sendable, recording: .idle).canSubmit, "Idle dictation changes nothing")
+        XCTAssertTrue(layout("later", queueable, recording: .idle).canSubmit)
     }
 
     func testDictationLeavesTheOtherRulesAlone() {
-        let states: [ChatComposerLayout.Dictation] = [.notOffered, .idle, .unavailable]
+        let states: [ChatRecordingPhase] = [.notOffered, .idle, .unavailable("No microphone")]
         for state in states {
-            XCTAssertEqual(layout("", canStop: true, dictation: state).showsSend, false, "Stop still replaces Send (\(state))")
-            XCTAssertFalse(layout("/compact", sendable, slash: false, dictation: state).canSubmit, "Slash gate (\(state))")
-            XCTAssertFalse(layout("later", queueable, files: 1, dictation: state).queues, "Files never queue (\(state))")
+            XCTAssertEqual(layout("", canStop: true, recording: state).showsSend, false, "Stop still replaces Send (\(state))")
+            XCTAssertFalse(layout("/compact", sendable, slash: false, recording: state).canSubmit, "Slash gate (\(state))")
+            XCTAssertFalse(layout("later", queueable, files: 1, recording: state).queues, "Files never queue (\(state))")
         }
     }
 }

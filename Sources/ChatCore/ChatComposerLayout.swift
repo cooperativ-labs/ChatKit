@@ -23,21 +23,6 @@ import Foundation
 /// - From the moment dictation starts until its text has landed in the draft,
 ///   nothing is sent: the draft is about to change.
 public struct ChatComposerLayout: Equatable, Sendable {
-    /// Dictation as the footer needs to know it. The app maps its dictation
-    /// service onto this; ChatKit never sees the service.
-    public enum Dictation: Equatable, Sendable {
-        /// This build has no dictation: no mic at all.
-        case notOffered
-        case idle
-        /// Permission or the microphone is being prepared.
-        case preparing
-        case listening
-        /// Audio has stopped and the text is on its way.
-        case transcribing
-        /// The last attempt failed; the mic shows as unavailable.
-        case unavailable
-    }
-
     /// There is text, or at least one staged file.
     public let hasContent: Bool
     /// The primary button queues the message rather than sending it now.
@@ -76,27 +61,47 @@ public struct ChatComposerLayout: Equatable, Sendable {
         canUseSlashCommands: Bool,
         canStop: Bool,
         canSteer: Bool = false,
-        dictation: Dictation = .notOffered
+        recording: ChatRecordingPhase = .notOffered
     ) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasFiles = stagedFileCount > 0
         let isSlashCommand = text.hasPrefix("/")
         hasContent = !text.isEmpty || hasFiles
         queues = (canSend && hostQueues) || (!canSend && canQueue && !hasFiles)
-        let dictationHoldsDraft = dictation == .preparing || dictation == .listening || dictation == .transcribing
+        let recordingHoldsDraft = recording == .preparing || recording == .listening || recording == .transcribing
         canSubmit = (canSend || queues)
             && (!isSlashCommand || canUseSlashCommands)
             && !isUploading
             && hasContent
-            && !dictationHoldsDraft
+            && !recordingHoldsDraft
         self.canSteer = canSteer && queues && canSubmit && !isSlashCommand && !hasFiles
         blocksSlashCommand = isSlashCommand && !canUseSlashCommands && !hasSendNotice
         showsStop = canStop
         showsSend = !canStop || hasContent
-        showsMic = dictation != .notOffered
-        showsRecordBar = dictation == .listening
-        micIsBusy = dictation == .preparing || dictation == .transcribing
-        micIsUnavailable = dictation == .unavailable
+        showsMic = recording != .notOffered
+        showsRecordBar = recording == .listening
+        micIsBusy = recording == .preparing || recording == .transcribing
+        if case .unavailable = recording { micIsUnavailable = true } else { micIsUnavailable = false }
+    }
+
+    /// The same rules read from a composer and the turn beside it.
+    public init(draft: String, composer: ChatComposerState, turn: ChatTurnControls) {
+        let submit = composer.submit
+        let fileCount = composer.attachments.items.count
+        let allowed = (fileCount > 0 ? submit.files : submit.message).isEnabled
+        self.init(
+            draft: draft,
+            canSend: submit.mode != .queueOnDevice && allowed,
+            canQueue: submit.mode == .queueOnDevice && allowed,
+            hostQueues: submit.mode == .queueOnHost,
+            hasSendNotice: composer.sendNotice != nil,
+            stagedFileCount: fileCount,
+            isUploading: composer.isSubmitting,
+            canUseSlashCommands: composer.useCommands.isEnabled,
+            canStop: turn.cancel.isOffered,
+            canSteer: turn.steer.isEnabled && turn.turnID != nil,
+            recording: composer.recording.phase
+        )
     }
 
     /// The SF Symbol on the primary button.

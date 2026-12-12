@@ -6,7 +6,7 @@ ChatKit decides how a conversation is shown and how a gesture feels. The host ap
 
 ## Status
 
-`ChatCore` holds the pure rules: composer layout, tail following, Markdown parsing, harness envelopes and tool names. The display values and the views have not been moved in yet.
+`ChatCore` is complete for a first release: the display values, the intents and the pure rules. `ChatUI` is still empty; the views have not been moved in yet.
 
 ## Products
 
@@ -24,10 +24,20 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.1.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.2.0")
 ```
 
 Releases below 1.0.0 may change any value.
+
+The host app turns its own data into a `ChatSnapshot`, binds the draft text, and handles each `ChatIntent`:
+
+- A `ChatSnapshot` is everything on screen. Identifiers are scoped to its `conversationID` and must not change while a row streams.
+- A `ChatControl` is absent, disabled with a reason, or enabled. An absent control leaves no gap.
+- `ChatSnapshot.footer` says what the bottom shows: the composer, the pending request in its place, or why the conversation is read-only.
+- An intent reports a gesture and changes nothing. The host app re-checks the state before acting, and clears the draft only when it takes the message.
+- Pasted files are not display values. The field in `ChatUI` will hand them over apart from the intents.
+
+`ChatConversation`, `ChatTranscript`, `ChatComposer`, `ChatColors` and `ChatTypography` are reserved for `ChatUI`.
 
 ## Develop
 
@@ -40,6 +50,8 @@ xcodebuild build -scheme ChatKit-Package -destination 'generic/platform=iOS Simu
 ## Versions
 
 Within a major version `ChatCore` only adds. A change to `ChatUI` alone is a minor or patch release. A breaking change to `ChatCore` is a major release.
+
+A minor release may add a case to a `ChatCore` enum, so end a `switch` over one outside this package with `@unknown default`. New properties come with a default value.
 
 ## License
 
