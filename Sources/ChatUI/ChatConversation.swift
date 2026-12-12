@@ -12,25 +12,41 @@ import SwiftUI
 /// request is the one thing to answer, and it appears in full only there. The
 /// draft belongs to the host app and is never touched here, so it comes back
 /// with the composer, however the request was settled.
-public struct ChatConversation<Composer: View>: View {
+public struct ChatConversation: View {
     private let snapshot: ChatSnapshot
+    private let draft: Binding<String>
+    private let recordingLevel: (() -> Double)?
+    private let onFiles: ([ChatPastedFile]) -> Void
     private let onIntent: (ChatIntent) -> Void
-    private let composer: (ChatComposerState) -> Composer
 
     /// Kept here, not in the request's controls, so it survives them.
     @State private var answers = ChatAnswerDrafts()
+    @State private var composerFocused = false
+    /// The keyboard is raised on arrival or not at all, decided once per
+    /// conversation, when enough is known.
+    @State private var consideredFocus = false
     @Environment(\.chatColors) private var colors
 
-    /// - Parameter composer: What to write with. It is drawn only while the
-    ///   snapshot's footer is the composer.
+    /// - Parameters:
+    ///   - draft: The host app's text for the next message. The host app
+    ///     clears it when it takes a message.
+    ///   - recordingLevel: The microphone level while listening, 0...1. Read
+    ///     only by the level meter, so an observable value that changes many
+    ///     times a second redraws nothing else. Nil uses the snapshot's own.
+    ///   - onFiles: Files pasted or dropped into the field, for the host app
+    ///     to load and stage.
     public init(
         snapshot: ChatSnapshot,
-        onIntent: @escaping (ChatIntent) -> Void,
-        @ViewBuilder composer: @escaping (ChatComposerState) -> Composer
+        draft: Binding<String>,
+        recordingLevel: (() -> Double)? = nil,
+        onFiles: @escaping ([ChatPastedFile]) -> Void = { _ in },
+        onIntent: @escaping (ChatIntent) -> Void
     ) {
         self.snapshot = snapshot
+        self.draft = draft
+        self.recordingLevel = recordingLevel
+        self.onFiles = onFiles
         self.onIntent = onIntent
-        self.composer = composer
     }
 
     public var body: some View {
@@ -42,7 +58,26 @@ public struct ChatConversation<Composer: View>: View {
                 inputSurface
             }
             .chatControlFont(.body)
-            .onChange(of: snapshot.conversationID) { _, _ in answers = ChatAnswerDrafts() }
+            .onAppear(perform: considerFocus)
+            .onChange(of: snapshot.phase) { _, _ in considerFocus() }
+            .onChange(of: snapshot.conversationID) { _, _ in
+                answers = ChatAnswerDrafts()
+                composerFocused = false
+                consideredFocus = false
+                considerFocus()
+            }
+            // The composer comes back without the keyboard it had before.
+            .onChange(of: snapshot.pendingRequest != nil) { _, pending in
+                if pending { composerFocused = false }
+            }
+    }
+
+    /// Raises the keyboard only when the next move is the person's; a
+    /// conversation still loading waits until it has loaded.
+    private func considerFocus() {
+        guard !consideredFocus, snapshot.phase != .connecting else { return }
+        consideredFocus = true
+        if snapshot.shouldFocusOnOpen { composerFocused = true }
     }
 
     private var inputSurface: some View {
@@ -117,7 +152,15 @@ public struct ChatConversation<Composer: View>: View {
         case .readOnly(let notice):
             ChatReadOnlyNotice(notice: notice, onIntent: onIntent)
         case .composer(let state):
-            composer(state)
+            ChatComposer(
+                state: state,
+                turn: snapshot.turnControls,
+                draft: draft,
+                focus: $composerFocused,
+                recordingLevel: recordingLevel,
+                onFiles: onFiles,
+                onIntent: onIntent
+            )
                 // Matches the transcript's readable column on iPad; the fade
                 // below still spans the full width.
                 .chatColumn()

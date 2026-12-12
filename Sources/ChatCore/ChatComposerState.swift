@@ -219,8 +219,8 @@ public enum ChatRecordingPhase: Equatable, Sendable {
 public struct ChatRecordingState: Equatable, Sendable {
     public var phase: ChatRecordingPhase
     /// The input level while listening, 0...1. It changes many times a
-    /// second, so fill it in close to the view, not where the transcript is
-    /// built.
+    /// second, so a live one is better given to ChatUI as `recordingLevel`,
+    /// which only the level meter reads.
     public var level: Double
     /// A quiet line about the last dictation, when there is something to say.
     public var notice: String?

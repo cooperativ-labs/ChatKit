@@ -6,6 +6,8 @@ import SwiftUI
 public struct ChatColors: Equatable, Sendable {
     /// The person's own messages, links and the main buttons.
     public var accent: Color
+    /// The glyph on a button filled with `accent`.
+    public var onAccent: Color
     /// What the conversation sits on; the composer fades into it. Nil is the
     /// system's background.
     public var background: Color?
@@ -26,6 +28,7 @@ public struct ChatColors: Equatable, Sendable {
 
     public init(
         accent: Color = .accentColor,
+        onAccent: Color = .white,
         background: Color? = nil,
         text: Color? = nil,
         secondaryText: Color? = nil,
@@ -37,6 +40,7 @@ public struct ChatColors: Equatable, Sendable {
         failure: Color = .red
     ) {
         self.accent = accent
+        self.onAccent = onAccent
         self.background = background
         self.text = text
         self.secondaryText = secondaryText
@@ -85,6 +89,14 @@ extension EnvironmentValues {
 }
 
 extension Color {
+    static var chatSeparator: Color {
+        #if canImport(UIKit)
+        Color(uiColor: .separator)
+        #else
+        Color(nsColor: .separatorColor)
+        #endif
+    }
+
     static var chatSystemBackground: Color {
         #if canImport(UIKit)
         Color(uiColor: .systemBackground)

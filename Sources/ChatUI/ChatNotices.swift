@@ -54,7 +54,7 @@ struct ChatReadOnlyNotice: View {
     }
 }
 
-private struct ChatNoticeActions: View {
+struct ChatNoticeActions: View {
     let notice: ChatNotice
     let onIntent: (ChatIntent) -> Void
 
@@ -76,7 +76,7 @@ private struct ChatNoticeActions: View {
     }
 }
 
-private extension ChatNotice {
+extension ChatNotice {
     var isTrouble: Bool { kind == .connection || kind == .failure }
 
     var symbol: String {

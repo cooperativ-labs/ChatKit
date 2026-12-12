@@ -6,7 +6,7 @@ ChatKit decides how a conversation is shown and how a gesture feels. The host ap
 
 ## Status
 
-`ChatCore` is complete for a first release: the display values, the intents and the pure rules. `ChatUI` draws the transcript, notices, queued messages and requests. The composer has not been moved in yet, so the host app still supplies it.
+Released. `ChatCore` has the display values, the intents and the pure rules. `ChatUI` draws the whole conversation: transcript, notices, queued messages, requests and composer. Latch Mobile uses it; Overlord Mobile is next.
 
 ## Products
 
@@ -24,10 +24,8 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.3.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "1.0.0")
 ```
-
-Releases below 1.0.0 may change any value.
 
 The host app turns its own data into a `ChatSnapshot`, binds the draft text, and handles each `ChatIntent`:
 
@@ -35,14 +33,18 @@ The host app turns its own data into a `ChatSnapshot`, binds the draft text, and
 - A `ChatControl` is absent, disabled with a reason, or enabled. An absent control leaves no gap.
 - `ChatSnapshot.footer` says what the bottom shows: the composer, the pending request in its place, or why the conversation is read-only.
 - An intent reports a gesture and changes nothing. The host app re-checks the state before acting, and clears the draft only when it takes the message.
-- Pasted files are not display values. The field in `ChatUI` will hand them over apart from the intents.
+- File pickers, uploads and speech recognition stay in the host app. `ChatUI` only reports `pickFiles`, `removeFile` and `recording`.
 
-`ChatConversation` draws the whole body; `ChatTranscript` is the reading part alone. `ChatComposer` is reserved.
+`ChatConversation` draws the whole body. `ChatTranscript` and `ChatComposer` are its two parts, for a host app that needs one alone.
 
 ```swift
-ChatConversation(snapshot: snapshot, onIntent: handle) { composerState in
-    MyComposer(state: composerState, draft: $draft)
-}
+ChatConversation(
+    snapshot: snapshot,
+    draft: $draft,
+    recordingLevel: { recorder.level },
+    onFiles: stage,
+    onIntent: handle
+)
 .chatColors(ChatColors(accent: .blue))
 .chatTypography(ChatTypography(
     body: .init(regular: "Inter-Regular", medium: "Inter-Medium", semibold: "Inter-SemiBold", bold: "Inter-SemiBold"),
@@ -53,9 +55,12 @@ ChatConversation(snapshot: snapshot, onIntent: handle) { composerState in
 
 All three modifiers are optional. Without them the views use the system's colors and fonts.
 
+- **Pasted files.** `onFiles` hands over what was pasted or dropped into the field, unread: load each file's `type` from its `provider`. It is called only while `attachments.pasting` is enabled.
+- **Keyboard.** `ChatConversation` owns focus. It raises the keyboard on arrival only when the next move is the person's.
 - **Fonts.** Register the faces in the host app and name them by role and weight. A face that is left out or cannot be found is drawn in the system font, so name one for every weight. Sizes always follow Dynamic Type.
 - **Requests.** While one is pending, its controls take the composer's place. The composer comes back when it clears. The draft stays in the host app the whole time.
 - **Half-written answers** are kept by request and dropped when `conversationID` changes.
+- **Chrome.** `FloatingControl` draws a host app's own floating buttons in the composer's glass.
 
 ## Develop
 
