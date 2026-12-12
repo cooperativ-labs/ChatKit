@@ -22,6 +22,10 @@ let package = Package(
     targets: [
         .target(name: "ChatCore"),
         .target(name: "ChatUI", dependencies: ["ChatCore"]),
-        .testTarget(name: "ChatCoreTests", dependencies: ["ChatCore"]),
+        .testTarget(
+            name: "ChatCoreTests",
+            dependencies: ["ChatCore"],
+            resources: [.copy("assistant-messages.json")]
+        ),
     ]
 )

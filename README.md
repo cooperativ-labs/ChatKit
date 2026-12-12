@@ -6,7 +6,7 @@ ChatKit decides how a conversation is shown and how a gesture feels. The host ap
 
 ## Status
 
-This repository is a scaffold. The two targets build and the test target runs, but no chat views or display values have been moved in yet.
+`ChatCore` holds the pure rules: composer layout, tail following, Markdown parsing, harness envelopes and tool names. The display values and the views have not been moved in yet.
 
 ## Products
 
@@ -24,10 +24,10 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", from: "1.0.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.1.0")
 ```
 
-No version is tagged yet.
+Releases below 1.0.0 may change any value.
 
 ## Develop
 

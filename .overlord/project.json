@@ -1,0 +1,24 @@
+{
+  "_warning": "STRICTLY PROTECTED: This file is managed exclusively by Overlord. Agents and users must not edit, replace, stage, commit, or delete it. Re-link the resource with Overlord to change it.",
+  "version": 3,
+  "projectId": "677bf8c4-a45e-44e0-a84a-da1f8ca84a94",
+  "resourceId": "994bbaf8-3dc7-4d2f-b747-faa55e23b139",
+  "resourceKey": "chat-kit",
+  "resourceIdsByExecutionTarget": {
+    "cf857924-0eb4-447d-b999-307c1411f094": "994bbaf8-3dc7-4d2f-b747-faa55e23b139"
+  },
+  "isPrimary": false,
+  "linkedAt": "2026-12-12T20:14:56.621Z",
+  "projects": [
+    {
+      "projectId": "677bf8c4-a45e-44e0-a84a-da1f8ca84a94",
+      "resourceId": "994bbaf8-3dc7-4d2f-b747-faa55e23b139",
+      "resourceKey": "chat-kit",
+      "resourceIdsByExecutionTarget": {
+        "cf857924-0eb4-447d-b999-307c1411f094": "994bbaf8-3dc7-4d2f-b747-faa55e23b139"
+      },
+      "isPrimary": false,
+      "linkedAt": "2026-12-12T20:14:56.621Z"
+    }
+  ]
+}
