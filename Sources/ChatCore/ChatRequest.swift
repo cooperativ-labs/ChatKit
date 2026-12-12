@@ -185,11 +185,15 @@ public struct ChatRequestOption: Identifiable, Equatable, Sendable {
     public let id: String
     public var label: String
     public var needs: Requirement
+    /// An answer in the agent's own words, which can be a sentence long, not
+    /// a named action such as "Allow once". It is drawn across the full width.
+    public var isPlainChoice: Bool
 
-    public init(id: String, label: String, needs: Requirement = .nothing) {
+    public init(id: String, label: String, needs: Requirement = .nothing, isPlainChoice: Bool = false) {
         self.id = id
         self.label = label
         self.needs = needs
+        self.isPlainChoice = isPlainChoice
     }
 }
 

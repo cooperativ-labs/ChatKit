@@ -6,7 +6,7 @@ ChatKit decides how a conversation is shown and how a gesture feels. The host ap
 
 ## Status
 
-`ChatCore` is complete for a first release: the display values, the intents and the pure rules. `ChatUI` is still empty; the views have not been moved in yet.
+`ChatCore` is complete for a first release: the display values, the intents and the pure rules. `ChatUI` draws the transcript, notices, queued messages and requests. The composer has not been moved in yet, so the host app still supplies it.
 
 ## Products
 
@@ -24,7 +24,7 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.2.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "0.3.0")
 ```
 
 Releases below 1.0.0 may change any value.
@@ -37,7 +37,25 @@ The host app turns its own data into a `ChatSnapshot`, binds the draft text, and
 - An intent reports a gesture and changes nothing. The host app re-checks the state before acting, and clears the draft only when it takes the message.
 - Pasted files are not display values. The field in `ChatUI` will hand them over apart from the intents.
 
-`ChatConversation`, `ChatTranscript`, `ChatComposer`, `ChatColors` and `ChatTypography` are reserved for `ChatUI`.
+`ChatConversation` draws the whole body; `ChatTranscript` is the reading part alone. `ChatComposer` is reserved.
+
+```swift
+ChatConversation(snapshot: snapshot, onIntent: handle) { composerState in
+    MyComposer(state: composerState, draft: $draft)
+}
+.chatColors(ChatColors(accent: .blue))
+.chatTypography(ChatTypography(
+    body: .init(regular: "Inter-Regular", medium: "Inter-Medium", semibold: "Inter-SemiBold", bold: "Inter-SemiBold"),
+    monospace: .init(regular: "IBMPlexMono-Regular", medium: "IBMPlexMono-Medium", bold: "IBMPlexMono-Medium")
+))
+.chatEmptyMark { MyLogo() }
+```
+
+All three modifiers are optional. Without them the views use the system's colors and fonts.
+
+- **Fonts.** Register the faces in the host app and name them by role and weight. A face that is left out or cannot be found is drawn in the system font, so name one for every weight. Sizes always follow Dynamic Type.
+- **Requests.** While one is pending, its controls take the composer's place. The composer comes back when it clears. The draft stays in the host app the whole time.
+- **Half-written answers** are kept by request and dropped when `conversationID` changes.
 
 ## Develop
 
