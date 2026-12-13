@@ -19,3 +19,10 @@ jobs:
             -scheme ChatKit-Package \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO
+      - name: Build the gallery and its tests
+        run: |
+          xcodebuild build-for-testing \
+            -project Gallery/ChatKitGallery.xcodeproj \
+            -scheme ChatKitGallery \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO

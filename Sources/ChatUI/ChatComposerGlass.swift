@@ -28,6 +28,8 @@ enum ChatComposerMetrics {
     static let subtleFillOpacityDark: Double = 0.10
     /// The field shows one line at rest and grows upward to this many.
     static let fieldLineLimit = 1...8
+    /// Fewer at the accessibility sizes, where eight would fill the screen.
+    static let largeTextFieldLineLimit = 1...4
 }
 
 /// The composer's shell: Liquid Glass on iOS 26, interactive so it answers a

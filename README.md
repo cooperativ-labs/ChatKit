@@ -6,7 +6,7 @@ ChatKit decides how a conversation is shown and how a gesture feels. The host ap
 
 ## Status
 
-Released. `ChatCore` has the display values, the intents and the pure rules. `ChatUI` draws the whole conversation: transcript, notices, queued messages, requests and composer. Latch Mobile uses it; Overlord Mobile is next.
+Released. `ChatCore` has the display values, the intents and the pure rules. `ChatUI` draws the whole conversation: transcript, notices, queued messages, requests and composer. Latch Mobile uses it for its chat screen, and Overlord Mobile for objective and freeform chats.
 
 ## Products
 
@@ -70,11 +70,64 @@ swift test
 xcodebuild build -scheme ChatKit-Package -destination 'generic/platform=iOS Simulator'
 ```
 
+`Gallery/ChatKitGallery.xcodeproj` draws ChatKit with no host app behind it. Run it to see each state, or open `GalleryApp.swift` for previews. Its UI tests tap the controls and read back every intent:
+
+```sh
+xcodebuild test -project Gallery/ChatKitGallery.xcodeproj -scheme ChatKitGallery \
+  -destination 'platform=iOS Simulator,name=iPhone 17' -parallel-testing-enabled NO
+```
+
+To try a change in an app before releasing it, make a workspace that holds the app's project and this folder. Xcode then uses this copy in place of the pinned version. Keep the workspace out of both repositories.
+
+Both apps can draw the same scenes. Compare them after any change to a layout:
+
+```sh
+(cd ../Latch/apps/LatchMobile && Tools/chat-screenshots.sh --theme matched --out /tmp/chat/latch)
+(cd ../OverlordMobile && scripts/chat-screenshots.sh --theme matched --out /tmp/chat/overlord)
+swift Scripts/compare-screenshots.swift /tmp/chat/compared /tmp/chat/latch /tmp/chat/overlord
+```
+
 ## Versions
 
 Within a major version `ChatCore` only adds. A change to `ChatUI` alone is a minor or patch release. A breaking change to `ChatCore` is a major release.
 
 A minor release may add a case to a `ChatCore` enum, so end a `switch` over one outside this package with `@unknown default`. New properties come with a default value.
+
+## Release
+
+1. Run `swift test` and the gallery's UI tests. Choose the version by the rules above.
+2. Commit, push `main` and wait for CI.
+3. Tag that commit with the bare version and push the tag. There is no `v` prefix.
+
+   ```sh
+   git tag 1.0.1 && git push origin 1.0.1
+   ```
+
+A pushed tag is never moved or deleted: both apps record its commit, and a build that finds another one under the same name fails.
+
+### Move an app to it
+
+Each app pins one exact version and moves when it is ready. Neither needs the other to move first.
+
+| App | Project |
+| --- | --- |
+| Latch Mobile | `apps/LatchMobile/App/LatchMobile.xcodeproj` |
+| Overlord Mobile | `Overlord.xcodeproj` |
+
+1. In Xcode, select the project, open Package Dependencies, and set ChatKit's exact version. In the file itself that is `version` under `XCRemoteSwiftPackageReference "ChatKit"`.
+2. Resolve with `xcodebuild -resolvePackageDependencies -project <project> -scheme <scheme>`. Commit `project.pbxproj` and the `Package.resolved` beside it together. `Package.resolved` must name ChatKit once, with the tag's commit.
+3. In Latch, also run `swift package --package-path apps/LatchMobile update ChatKit`, so the package's own tests use the same version. `LatchMobileDictation.xcworkspace` has a `Package.resolved` of its own; open it once to update that.
+4. Run the app's tests and compare the screenshots.
+
+`LatchChatAdapter` accepts any `ChatCore` 1.x. A minor or patch release therefore needs no new Latch kit archive, and Overlord Mobile keeps the one it has. A major release does: move the adapter's range in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`, publish a kit, and move Overlord Mobile to the kit and to ChatKit in one change.
+
+### Roll back
+
+Set the app's exact version back to the last good tag, resolve, and commit the same two files. The other app is not affected, and nothing on a server or on a person's phone has to change: ChatKit stores nothing. An app already in people's hands needs a new build.
+
+Then fix ChatKit forward, under a new version. If only one commit is bad, `git revert` it on `main` and release that.
+
+Do not go below the lowest version `LatchChatAdapter` accepts, 1.0.0. Going back across a major version also means going back to the Latch kit that was built for it.
 
 ## License
 

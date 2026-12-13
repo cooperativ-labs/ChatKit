@@ -121,7 +121,8 @@ private struct ChatComposerTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ChatFileAcceptingTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0, width.isFinite else { return nil }
         let lineHeight = context.environment.chatFonts.platformFont(ChatFontSpec()).lineHeight
-        let lines = ChatComposerMetrics.fieldLineLimit
+        let lines = context.environment.dynamicTypeSize.isAccessibilitySize
+            ? ChatComposerMetrics.largeTextFieldLineLimit : ChatComposerMetrics.fieldLineLimit
         let content = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let height = min(
             max(content, lineHeight * CGFloat(lines.lowerBound)),

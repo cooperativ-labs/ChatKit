@@ -105,7 +105,14 @@ private struct ChatTranscriptContent: View {
                 GeometryReader { geometry in
                     Color.clear
                         .onAppear { viewportHeight = geometry.size.height }
-                        .onChange(of: geometry.size.height) { _, height in viewportHeight = height }
+                        .onChange(of: geometry.size.height) { old, height in
+                            viewportHeight = height
+                            // The keyboard, a queued message or a request took
+                            // some of the space: the newest row moves up with
+                            // it. The scroll view learns its new insets after
+                            // this pass, so it is asked in the next one.
+                            if height < old { Task { keepTailInView(proxy) } }
+                        }
                 }
             }
             .onPreferenceChange(ChatTailPositionKey.self) { bottom in
@@ -150,7 +157,19 @@ private struct ChatTranscriptContent: View {
                 guard id != nil else { return }
                 apply(follow.itemsAppended(tailIsRendered: !paging.hasNewer, reduceMotion: reduceMotion), proxy)
             }
+            // A streamed reply grows under the identifier it already has.
+            .onChange(of: snapshot.turns.last?.entries.last) { old, new in
+                if old?.id == new?.id { keepTailInView(proxy) }
+            }
         }
+    }
+
+    /// Scrolls to the newest row again after it, or the space for it, changed
+    /// size. Nothing new arrived, so a reader elsewhere is told nothing, and a
+    /// finger on the transcript is never pulled against.
+    private func keepTailInView(_ proxy: ScrollViewProxy) {
+        guard follow.isFollowing, !userIsDragging, !paging.hasNewer else { return }
+        apply(.scrollToTail(animated: !reduceMotion), proxy)
     }
 
     private var tailRow: String? { paging.tailID.flatMap(snapshot.rowID(containing:)) }

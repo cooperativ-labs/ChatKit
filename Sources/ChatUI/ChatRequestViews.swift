@@ -18,9 +18,20 @@ struct ChatRequestCard: View, Equatable {
         if request.isAwaitingAnswer {
             HStack(spacing: 6) {
                 Image(systemName: request.kind.symbolName)
-                Text(request.kind.title)
                 if let place = request.answerElsewhere ?? (request.answering.isOffered ? "Answer below" : nil) {
-                    Text("· \(place)").foregroundStyle(.secondary)
+                    // One under the other when large text leaves no room for both.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            Text(request.kind.title)
+                            Text("· \(place)").foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading) {
+                            Text(request.kind.title)
+                            Text(place).foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Text(request.kind.title)
                 }
                 Spacer(minLength: 0)
             }
@@ -94,15 +105,19 @@ struct ChatRequestControls: View {
     private var canAnswer: Bool { request.answering.isEnabled }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            contents
-            ScrollView { contents }
+        // As tall as it needs to be, so a short request leaves the transcript
+        // its room; a long one scrolls.
+        ChatHuggingHeight(maximum: 390) {
+            ViewThatFits(in: .vertical) {
+                contents
+                ScrollView { contents }
+            }
         }
-        .frame(maxHeight: 390)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.thinMaterial)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.request.controls")
     }
 
@@ -294,7 +309,11 @@ struct ChatRequestControls: View {
         .disabled(!canAnswer)
     }
 
+    /// A menu shows only its choice, so the field's label is drawn above it;
+    /// VoiceOver reads the label from the menu itself.
+    @ViewBuilder
     private func picker(_ field: ChatFormField, _ values: [(label: String, value: ChatFormValue)]) -> some View {
+        Text(field.label).chatFont(.callout).accessibilityHidden(true)
         Picker(field.label, selection: Binding(
             get: { values.firstIndex { $0.value == draft.form.value(for: field) } },
             set: { draft.form.set($0.map { values[$0].value }, for: field) }
@@ -308,6 +327,23 @@ struct ChatRequestControls: View {
 
     private var isLongPrompt: Bool {
         request.prompt.count > 400 || request.prompt.filter(\.isNewline).count >= 8
+    }
+}
+
+/// Its one view's own height, up to `maximum` and what there is room for.
+/// `frame(maxHeight:)` takes the whole maximum whatever is inside.
+private struct ChatHuggingHeight: Layout {
+    let maximum: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let ideal = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let height = min(ideal.height, maximum, max(proposal.height ?? .infinity, 0))
+        return CGSize(width: proposal.width ?? ideal.width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

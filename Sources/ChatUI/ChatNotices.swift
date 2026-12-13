@@ -137,19 +137,18 @@ private struct ChatOperationRow: View {
             }
             .accessibilityElement(children: .combine)
             if !operation.actions.isEmpty {
-                HStack(spacing: 8) {
+                ChatButtonRow {
                     ForEach(operation.actions, id: \.self) { action in
                         button(for: action)
                     }
-                    Spacer(minLength: 0)
                 }
                 .controlSize(.small)
-                .chatControlFont(.subheadline)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.operation.\(kindName)")
     }
 
@@ -222,6 +221,7 @@ struct ChatWaitingRows: View {
             Label(messages.count == 1 ? "1 queued message" : "\(messages.count) queued messages", systemImage: "clock")
                 .chatFont(.caption, .semibold)
                 .foregroundStyle(.secondary)
+                .dynamicTypeSize(...FloatingControlMetrics.largestTypeSize)
                 .accessibilityAddTraits(.isHeader)
             if messages.count > Self.unscrolledRows {
                 ScrollView { rows }
@@ -232,6 +232,7 @@ struct ChatWaitingRows: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.queued")
     }
 
@@ -267,7 +268,7 @@ struct ChatWaitingRows: View {
     }
 
     private func controls(_ message: ChatWaitingMessage) -> some View {
-        HStack(spacing: 8) {
+        ChatButtonRow {
             if message.steer.isOffered, let turnID {
                 Button { onIntent(.steerWaiting(messageID: message.id, turnID: turnID)) } label: {
                     Label("Steer", systemImage: "arrow.turn.down.right")
@@ -295,6 +296,22 @@ struct ChatWaitingRows: View {
             }
         }
         .buttonStyle(.bordered)
+    }
+}
+
+/// Buttons side by side, or one under the other when there is no room for
+/// their labels. They stop growing where the composer's own buttons do: these
+/// rows sit above the composer and must not push Send off the screen.
+private struct ChatButtonRow<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { content }
+            VStack(alignment: .leading, spacing: 8) { content }
+        }
+        // Inside the limit: a host's own font is made at the size it finds.
         .chatControlFont(.subheadline)
+        .dynamicTypeSize(...FloatingControlMetrics.largestTypeSize)
     }
 }

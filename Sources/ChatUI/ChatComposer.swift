@@ -316,10 +316,14 @@ public struct ChatComposer: View {
         Button { onIntent(.steer(message, turnID: turnID)) } label: {
             Text("Steer")
                 .chatFont(.subheadline, .semibold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
                 .padding(.horizontal, 12)
                 .frame(minHeight: ChatComposerMetrics.hitTarget)
                 .contentShape(Rectangle())
         }
+        // Stops growing where the buttons around it do.
+        .dynamicTypeSize(...FloatingControlMetrics.largestTypeSize)
         .buttonStyle(.plain)
         .foregroundStyle(colors.accent)
         .accessibilityHint("Sends this message into the current turn.")
