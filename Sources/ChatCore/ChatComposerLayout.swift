@@ -22,6 +22,9 @@ import Foundation
 ///   is holding it to talk.
 /// - From the moment dictation starts until its text has landed in the draft,
 ///   nothing is sent: the draft is about to change.
+/// - A question with a quote is only ever sent directly: it is not queued,
+///   not steered, and not sent beside files or as a slash command. A quote
+///   alone is not a message. `quoteProblem` says why it cannot go.
 public struct ChatComposerLayout: Equatable, Sendable {
     /// There is text, or at least one staged file.
     public let hasContent: Bool
@@ -44,6 +47,12 @@ public struct ChatComposerLayout: Equatable, Sendable {
     public let micIsBusy: Bool
     /// The mic shows its unavailable glyph; a tap tries again.
     public let micIsUnavailable: Bool
+    /// A quote is staged with the draft.
+    public let hasQuote: Bool
+    /// Why the quoted question cannot be sent, worth a line above the field.
+    /// Nil without a quote, when it can be sent, and when the only thing
+    /// missing is the question itself.
+    public let quoteNotice: ChatQuoteProblem?
 
     /// - Parameters:
     ///   - canSend: the host takes a message now.
@@ -61,21 +70,28 @@ public struct ChatComposerLayout: Equatable, Sendable {
         canUseSlashCommands: Bool,
         canStop: Bool,
         canSteer: Bool = false,
-        recording: ChatRecordingPhase = .notOffered
+        recording: ChatRecordingPhase = .notOffered,
+        hasQuote: Bool = false,
+        quoteProblem: ChatQuoteProblem? = nil
     ) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasFiles = stagedFileCount > 0
         let isSlashCommand = text.hasPrefix("/")
         hasContent = !text.isEmpty || hasFiles
-        queues = (canSend && hostQueues) || (!canSend && canQueue && !hasFiles)
+        // A quote never waits: the button keeps its send glyph and is off.
+        queues = !hasQuote && ((canSend && hostQueues) || (!canSend && canQueue && !hasFiles))
         let recordingHoldsDraft = recording == .preparing || recording == .listening || recording == .transcribing
         canSubmit = (canSend || queues)
             && (!isSlashCommand || canUseSlashCommands)
             && !isUploading
             && hasContent
             && !recordingHoldsDraft
+            && (!hasQuote || quoteProblem == nil)
         self.canSteer = canSteer && queues && canSubmit && !isSlashCommand && !hasFiles
-        blocksSlashCommand = isSlashCommand && !canUseSlashCommands && !hasSendNotice
+        // With a quote staged, its own notice explains a command.
+        blocksSlashCommand = isSlashCommand && !canUseSlashCommands && !hasSendNotice && !hasQuote
+        self.hasQuote = hasQuote
+        quoteNotice = hasQuote && quoteProblem != .needsQuestion ? quoteProblem : nil
         showsStop = canStop
         showsSend = !canStop || hasContent
         showsMic = recording != .notOffered
@@ -85,10 +101,16 @@ public struct ChatComposerLayout: Equatable, Sendable {
     }
 
     /// The same rules read from a composer and the turn beside it.
-    public init(draft: String, composer: ChatComposerState, turn: ChatTurnControls) {
+    ///
+    /// - Parameter quote: the staged quote, if any. It is checked against
+    ///   `composer.quoting` with this draft.
+    public init(draft: String, composer: ChatComposerState, turn: ChatTurnControls, quote: ChatQuote? = nil) {
         let submit = composer.submit
         let fileCount = composer.attachments.items.count
         let allowed = (fileCount > 0 ? submit.files : submit.message).isEnabled
+        let quoteProblem = quote.flatMap {
+            composer.quoting.sendingProblem(question: draft, quote: $0, stagedFileCount: fileCount, mode: submit.mode)
+        }
         self.init(
             draft: draft,
             canSend: submit.mode != .queueOnDevice && allowed,
@@ -100,7 +122,9 @@ public struct ChatComposerLayout: Equatable, Sendable {
             canUseSlashCommands: composer.useCommands.isEnabled,
             canStop: turn.cancel.isOffered,
             canSteer: turn.steer.isEnabled && turn.turnID != nil,
-            recording: composer.recording.phase
+            recording: composer.recording.phase,
+            hasQuote: quote != nil,
+            quoteProblem: quoteProblem
         )
     }
 

@@ -12,9 +12,16 @@ import SwiftUI
 /// request is the one thing to answer, and it appears in full only there. The
 /// draft belongs to the host app and is never touched here, so it comes back
 /// with the composer, however the request was settled.
+///
+/// With a quote binding and `ChatComposerState.quoting` turned on, selecting
+/// part of an agent's reply offers "Ask about this", which stages the
+/// selection above the field. A staged quote, like the draft, survives a
+/// request and a running turn, and is dropped when `conversationID` changes
+/// or the conversation becomes read-only.
 public struct ChatConversation: View {
     private let snapshot: ChatSnapshot
     private let draft: Binding<String>
+    private let quote: Binding<ChatQuote?>?
     private let recordingLevel: (() -> Double)?
     private let onFiles: ([ChatPastedFile]) -> Void
     private let onIntent: (ChatIntent) -> Void
@@ -25,6 +32,7 @@ public struct ChatConversation: View {
     /// The keyboard is raised on arrival or not at all, decided once per
     /// conversation, when enough is known.
     @State private var consideredFocus = false
+    @State private var quoteRouter = ChatQuoteRouter()
     @Environment(\.chatColors) private var colors
 
     /// - Parameters:
@@ -42,15 +50,54 @@ public struct ChatConversation: View {
         onFiles: @escaping ([ChatPastedFile]) -> Void = { _ in },
         onIntent: @escaping (ChatIntent) -> Void
     ) {
+        self.init(
+            snapshot: snapshot, draft: draft, quote: nil,
+            recordingLevel: recordingLevel, onFiles: onFiles, onIntent: onIntent
+        )
+    }
+
+    /// A conversation whose agent replies can be quoted into the next
+    /// message, when `ChatComposerState.quoting` offers it.
+    ///
+    /// - Parameter quote: The host app's staged quote, kept apart from the
+    ///   draft. ChatKit sets it when the person chooses "Ask about this",
+    ///   removes it when they ask, and drops it when `conversationID` changes
+    ///   or the conversation becomes read-only. The host app clears it with
+    ///   the draft when it takes the message, and on any other loss of scope.
+    public init(
+        snapshot: ChatSnapshot,
+        draft: Binding<String>,
+        quote: Binding<ChatQuote?>,
+        recordingLevel: (() -> Double)? = nil,
+        onFiles: @escaping ([ChatPastedFile]) -> Void = { _ in },
+        onIntent: @escaping (ChatIntent) -> Void
+    ) {
+        self.init(
+            snapshot: snapshot, draft: draft, quote: Optional(quote),
+            recordingLevel: recordingLevel, onFiles: onFiles, onIntent: onIntent
+        )
+    }
+
+    private init(
+        snapshot: ChatSnapshot,
+        draft: Binding<String>,
+        quote: Binding<ChatQuote?>?,
+        recordingLevel: (() -> Double)?,
+        onFiles: @escaping ([ChatPastedFile]) -> Void,
+        onIntent: @escaping (ChatIntent) -> Void
+    ) {
         self.snapshot = snapshot
         self.draft = draft
+        self.quote = quote
         self.recordingLevel = recordingLevel
         self.onFiles = onFiles
         self.onIntent = onIntent
     }
 
     public var body: some View {
+        let _ = updateQuoteRouter()
         ChatTranscript(snapshot: snapshot, onIntent: onIntent)
+            .environment(\.chatQuoteTarget, quoteTarget)
             .safeAreaInset(edge: .top, spacing: 0) {
                 ChatBanners(banners: snapshot.banners, onIntent: onIntent)
             }
@@ -61,6 +108,7 @@ public struct ChatConversation: View {
             .onAppear(perform: considerFocus)
             .onChange(of: snapshot.phase) { _, _ in considerFocus() }
             .onChange(of: snapshot.conversationID) { _, _ in
+                quote?.wrappedValue = nil
                 answers = ChatAnswerDrafts()
                 composerFocused = false
                 consideredFocus = false
@@ -70,6 +118,54 @@ public struct ChatConversation: View {
             .onChange(of: snapshot.pendingRequest != nil) { _, pending in
                 if pending { composerFocused = false }
             }
+            .onChange(of: isReadOnly) { _, readOnly in
+                if readOnly { quote?.wrappedValue = nil }
+            }
+    }
+
+    private var isReadOnly: Bool {
+        if case .readOnly = snapshot.input { return true }
+        return false
+    }
+
+    private var quoting: ChatQuoting? {
+        guard quote != nil, case .composer(let composer) = snapshot.input else { return nil }
+        return composer.quoting
+    }
+
+    /// Offered only while the composer itself is shown: a pending request
+    /// takes its place, and a stale menu cannot stage behind it.
+    private var quoteTarget: ChatQuoteTarget? {
+        guard let quoting, quoting.control.isOffered else { return nil }
+        let composerIsShown = if case .composer = snapshot.footer { true } else { false }
+        return ChatQuoteTarget(
+            router: quoteRouter, conversationID: snapshot.conversationID, isOffered: composerIsShown
+        )
+    }
+
+    private func updateQuoteRouter() {
+        let composerIsShown = if case .composer = snapshot.footer { true } else { false }
+        let conversationID = snapshot.conversationID
+        let quote = quote
+        quoteRouter.update(
+            conversationID: conversationID,
+            quoting: quoting ?? ChatQuoting(),
+            composerIsShown: composerIsShown && quote != nil
+        ) { [$composerFocused] staged in
+            guard staged.conversationID == conversationID else { return }
+            quote?.wrappedValue = staged
+            $composerFocused.wrappedValue = true
+        }
+    }
+
+    /// The host's quote, as long as it belongs to this conversation.
+    private var scopedQuote: Binding<ChatQuote?>? {
+        guard let quote else { return nil }
+        let conversationID = snapshot.conversationID
+        return Binding(
+            get: { quote.wrappedValue.flatMap { $0.conversationID == conversationID ? $0 : nil } },
+            set: { quote.wrappedValue = $0 }
+        )
     }
 
     /// Raises the keyboard only when the next move is the person's; a
@@ -156,6 +252,7 @@ public struct ChatConversation: View {
                 state: state,
                 turn: snapshot.turnControls,
                 draft: draft,
+                quote: scopedQuote,
                 focus: $composerFocused,
                 recordingLevel: recordingLevel,
                 onFiles: onFiles,

@@ -20,7 +20,12 @@ struct ChatMessageRow: View, Equatable {
             } else {
                 bubble
             }
-        case .assistant, .other:
+        case .assistant:
+            // Only the agent's own replies can be quoted.
+            ChatMarkdownView(text: message.text)
+                .environment(\.chatQuoteSourceID, message.id)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .other:
             ChatMarkdownView(text: message.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

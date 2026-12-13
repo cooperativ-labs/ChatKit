@@ -45,6 +45,7 @@ struct GalleryScreen: View {
             ChatConversation(
                 snapshot: host.snapshot,
                 draft: $host.draft,
+                quote: $host.quote,
                 onIntent: host.handle
             )
         }
@@ -66,6 +67,8 @@ struct GalleryScreen: View {
                 .accessibilityIdentifier("host.log")
             Text("draft: " + host.draft)
                 .accessibilityIdentifier("host.draft")
+            Text("quote: " + (host.quote.map { GalleryHost.escaped($0.text) } ?? ""))
+                .accessibilityIdentifier("host.quote")
         }
         .font(.system(size: 11))
         .lineLimit(1)
@@ -83,3 +86,4 @@ struct GalleryScreen: View {
 #Preview("Files") { GalleryScreen(scenario: .files) }
 #Preview("Read only") { GalleryScreen(scenario: .readOnly) }
 #Preview("Minimal") { GalleryScreen(scenario: .minimal) }
+#Preview("Quoting") { GalleryScreen(scenario: .quoting) }

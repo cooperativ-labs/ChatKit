@@ -1,3 +1,4 @@
+import ChatCore
 import SwiftUI
 
 /// Read-only text a reader can select any part of.
@@ -5,6 +6,10 @@ import SwiftUI
 /// On iOS, `.textSelection(.enabled)` only offers to copy a whole `Text`. A
 /// non-editable `UITextView` gives the system's selection handles, loupe and
 /// edit menu (Copy, Look Up, Translate, Share) over any range.
+///
+/// A quotable one also offers "Ask about this" for one contiguous range,
+/// when it sits in an agent's reply inside a conversation that has quoting
+/// on. Every other text view keeps the system menu alone.
 struct ChatSelectableText: View {
     /// A paragraph, optionally led by a list marker and indented by depth.
     struct Line: Equatable {
@@ -29,18 +34,22 @@ struct ChatSelectableText: View {
 
     let lines: [Line]
     let style: Style
+    /// Whether this text may be quoted at all. The surroundings decide the
+    /// rest: an agent's reply, and a conversation that offers quoting.
+    var quotable = false
 
-    init(_ text: AttributedString, style: Style = Style()) {
-        self.init(lines: [Line(text: text)], style: style)
+    init(_ text: AttributedString, style: Style = Style(), quotable: Bool = false) {
+        self.init(lines: [Line(text: text)], style: style, quotable: quotable)
     }
 
-    init(lines: [Line], style: Style = Style()) {
+    init(lines: [Line], style: Style = Style(), quotable: Bool = false) {
         self.lines = lines
         self.style = style
+        self.quotable = quotable
     }
 
     #if canImport(UIKit)
-    var body: some View { ChatTextView(lines: lines, style: style) }
+    var body: some View { ChatTextView(lines: lines, style: style, quotable: quotable) }
     #else
     @Environment(\.chatColors) private var colors
     @Environment(\.chatTypography) private var typography
@@ -79,6 +88,7 @@ import UIKit
 private struct ChatTextView: UIViewRepresentable {
     let lines: [ChatSelectableText.Line]
     let style: ChatSelectableText.Style
+    let quotable: Bool
 
     /// Everything the attributed text is made from.
     struct Source: Equatable {
@@ -89,14 +99,87 @@ private struct ChatTextView: UIViewRepresentable {
         let legibilityWeight: LegibilityWeight?
     }
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UITextViewDelegate {
         var source: Source?
+        /// Counts each new text. A menu offered before a change cannot
+        /// quote what replaced it, however alike the two read.
+        var revision = 0
+        var quotable = false
+        var target: ChatQuoteTarget?
+        var sourceID: String?
+
+        func textView(
+            _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            menu(textView, ranges: [range], suggestedActions: suggestedActions)
+        }
+
+        @available(iOS 26.0, *)
+        func textView(
+            _ textView: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            menu(textView, ranges: ranges.map(\.rangeValue), suggestedActions: suggestedActions)
+        }
+
+        /// The system's own actions, led by "Ask about this" when the
+        /// selection can be quoted. Nil leaves the system menu as it is.
+        private func menu(_ textView: UITextView, ranges: [NSRange], suggestedActions: [UIMenuElement]) -> UIMenu? {
+            // One contiguous range only: a union of several would carry the
+            // text between them.
+            guard quotable, ranges.count == 1, let range = ranges.first,
+                  let target, target.isOffered, let sourceID,
+                  target.router.offers(in: target.conversationID)
+            else { return nil }
+            let router = target.router
+            guard let excerpt = ChatQuote.excerpt(of: textView.attributedText.string, utf16Range: range)
+            else { return nil }
+            let revision = revision
+            let conversationID = target.conversationID
+
+            let action = UIAction(
+                title: "Ask about this",
+                image: UIImage(systemName: "text.quote"),
+                identifier: UIAction.Identifier("chat.quote.ask")
+            ) { [weak self, weak textView] _ in
+                guard let self, let textView else { return }
+                // The same selection over the same text, in the same
+                // conversation: otherwise the reader selects again.
+                guard self.revision == revision,
+                      Self.selection(of: textView) == [range],
+                      ChatQuote.excerpt(of: textView.attributedText.string, utf16Range: range) == excerpt
+                else {
+                    Self.clearSelection(of: textView)
+                    return
+                }
+                let quote = ChatQuote(conversationID: conversationID, messageID: sourceID, text: excerpt)
+                Self.clearSelection(of: textView)
+                router.stageIfCurrent(quote)
+            }
+            action.accessibilityIdentifier = "conversation.quote.ask"
+            if let problem = router.quoting.stagingProblem(excerpt) {
+                action.attributes = .disabled
+                action.subtitle = problem.message
+            }
+            return UIMenu(children: [action] + suggestedActions)
+        }
+
+        private static func selection(of textView: UITextView) -> [NSRange] {
+            if #available(iOS 26.0, *) {
+                return textView.selectedRanges
+            }
+            return [textView.selectedRange]
+        }
+
+        private static func clearSelection(of textView: UITextView) {
+            textView.selectedTextRange = nil
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
+        view.delegate = context.coordinator
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -118,9 +201,20 @@ private struct ChatTextView: UIViewRepresentable {
         )
         // Reassigning the text drops the reader's selection, so only do it
         // when something it is made from changed.
-        if context.coordinator.source != source {
-            context.coordinator.source = source
+        let coordinator = context.coordinator
+        coordinator.quotable = quotable
+        coordinator.target = context.environment.chatQuoteTarget
+        coordinator.sourceID = context.environment.chatQuoteSourceID
+        if coordinator.source != source {
+            coordinator.source = source
+            coordinator.revision += 1
             view.attributedText = Self.attributed(source)
+            // The system may keep a selection's range over the new text and
+            // offer its menu again. What was selected is gone, so the reader
+            // selects again rather than quoting what replaced it.
+            if quotable, view.selectedRange.length > 0 {
+                view.selectedTextRange = nil
+            }
             // Links take the view's tint. Nil inherits the app's own.
             view.tintColor = source.colors.accent == .accentColor ? nil : UIColor(source.colors.accent)
         }

@@ -6,6 +6,10 @@ import SwiftUI
 /// are `ChatSelectableText`, so a reader can select a phrase instead of
 /// copying a whole block.
 ///
+/// Prose, headings, lists, Markdown quotes and the body of a code block can
+/// be quoted when the reply around them allows it (`chatQuoteSourceID`).
+/// Tables, the code block's label and its Copy button cannot.
+///
 /// Nothing here loads a resource: image references are dropped, raw HTML is
 /// already literal text, and links open only when tapped.
 struct ChatMarkdownView: View, Equatable {
@@ -33,13 +37,14 @@ private struct ChatMarkdownBlock: View {
     var body: some View {
         switch block {
         case .paragraph(let text):
-            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style)))
+            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style)), quotable: true)
         case .heading(let level, let text):
             ChatSelectableText(
                 ChatMarkdown.inline(text),
                 style: .init(font: level <= 2
                     ? .init(style: .title3, weight: .semibold, role: .heading)
-                    : .init(style: .headline, role: .heading))
+                    : .init(style: .headline, role: .heading)),
+                quotable: true
             )
             .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
@@ -51,7 +56,8 @@ private struct ChatMarkdownBlock: View {
                 lines: items.map {
                     ChatSelectableText.Line(marker: $0.marker, depth: $0.depth, text: ChatMarkdown.inline($0.text))
                 },
-                style: .init(font: .init(style: style))
+                style: .init(font: .init(style: style)),
+                quotable: true
             )
         case .table(let header, let rows):
             ScrollView(.horizontal) {
@@ -73,7 +79,7 @@ private struct ChatMarkdownBlock: View {
                 .padding(.vertical, 2)
             }
         case .quote(let text):
-            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style), tone: .secondary))
+            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style), tone: .secondary), quotable: true)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     Rectangle().fill(.quaternary).frame(width: 3)
@@ -128,7 +134,8 @@ struct ChatCodeBlock: View {
             ScrollView(.horizontal) {
                 ChatSelectableText(
                     AttributedString(code),
-                    style: .init(font: .init(style: .footnote, role: .monospace), wraps: false)
+                    style: .init(font: .init(style: .footnote, role: .monospace), wraps: false),
+                    quotable: true
                 )
                 .padding(10)
             }

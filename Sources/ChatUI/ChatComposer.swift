@@ -15,10 +15,17 @@ import SwiftUI
 ///
 /// Nothing here changes the conversation. The draft is the host app's, and it
 /// is the host app that clears it once it has taken the message.
+///
+/// A staged quote sits above the field, apart from the draft: removing it
+/// leaves the question alone, and editing or dictating changes only the
+/// question. Send carries both, and the host app clears both when it takes
+/// the message.
 public struct ChatComposer: View {
     private let state: ChatComposerState
     private let turn: ChatTurnControls
     @Binding private var draft: String
+    /// The host app's staged quote. Nil when the host app has none to bind.
+    private let quoteBinding: Binding<ChatQuote?>?
     private let recordingLevel: (() -> Double)?
     private let onFiles: ([ChatPastedFile]) -> Void
     private let onIntent: (ChatIntent) -> Void
@@ -45,7 +52,28 @@ public struct ChatComposer: View {
         onIntent: @escaping (ChatIntent) -> Void
     ) {
         self.init(
-            state: state, turn: turn, draft: draft, focus: nil,
+            state: state, turn: turn, draft: draft, quote: nil, focus: nil,
+            recordingLevel: recordingLevel, onFiles: onFiles, onIntent: onIntent
+        )
+    }
+
+    /// A composer that shows and sends a staged quote.
+    ///
+    /// - Parameter quote: The host app's staged quote, kept apart from the
+    ///   draft. The composer only removes it, when the person asks; the host
+    ///   app stages it, scopes it to the conversation, and clears it with the
+    ///   draft when it takes the message.
+    public init(
+        state: ChatComposerState,
+        turn: ChatTurnControls = ChatTurnControls(),
+        draft: Binding<String>,
+        quote: Binding<ChatQuote?>,
+        recordingLevel: (() -> Double)? = nil,
+        onFiles: @escaping ([ChatPastedFile]) -> Void = { _ in },
+        onIntent: @escaping (ChatIntent) -> Void
+    ) {
+        self.init(
+            state: state, turn: turn, draft: draft, quote: Optional(quote), focus: nil,
             recordingLevel: recordingLevel, onFiles: onFiles, onIntent: onIntent
         )
     }
@@ -54,6 +82,7 @@ public struct ChatComposer: View {
         state: ChatComposerState,
         turn: ChatTurnControls,
         draft: Binding<String>,
+        quote: Binding<ChatQuote?>?,
         focus: Binding<Bool>?,
         recordingLevel: (() -> Double)?,
         onFiles: @escaping ([ChatPastedFile]) -> Void,
@@ -62,6 +91,7 @@ public struct ChatComposer: View {
         self.state = state
         self.turn = turn
         _draft = draft
+        quoteBinding = quote
         outerFocus = focus
         self.recordingLevel = recordingLevel
         self.onFiles = onFiles
@@ -84,14 +114,18 @@ public struct ChatComposer: View {
 
     private var focus: Binding<Bool> { outerFocus ?? $ownFocus }
 
-    private var layout: ChatComposerLayout { ChatComposerLayout(draft: draft, composer: state, turn: turn) }
+    private var quote: ChatQuote? { quoteBinding?.wrappedValue }
+
+    private var layout: ChatComposerLayout {
+        ChatComposerLayout(draft: draft, composer: state, turn: turn, quote: quote)
+    }
 
     private var commandPicker: ChatCommandPicker {
         ChatCommandPicker(draft: draft, catalog: state.commands, canSelect: state.useCommands.isEnabled)
     }
 
     private var message: ChatOutgoingMessage {
-        ChatOutgoingMessage(text: draft, fileIDs: state.attachments.items.map(\.id))
+        ChatOutgoingMessage(text: draft, fileIDs: state.attachments.items.map(\.id), quote: quote)
     }
 
     // MARK: - Above the shell
@@ -107,6 +141,13 @@ public struct ChatComposer: View {
             }
             if let notice = state.sendNotice {
                 ChatComposerNotice(notice: notice, onIntent: onIntent)
+            }
+            if let problem = layout.quoteNotice {
+                ChatComposerNotice(
+                    notice: ChatNotice(id: "quote", kind: .agentState, title: problem.message, symbolName: "text.quote"),
+                    identifier: "conversation.composer.quoteNotice",
+                    onIntent: onIntent
+                )
             }
             ForEach(state.notices) { notice in
                 ChatComposerNotice(notice: notice, onIntent: onIntent)
@@ -185,6 +226,12 @@ public struct ChatComposer: View {
     /// The glass container: staged files, the field, then the footer.
     private var shell: some View {
         VStack(alignment: .leading, spacing: ChatComposerMetrics.rowSpacing) {
+            if let quote {
+                ChatQuotePreview(quote: quote) {
+                    quoteBinding?.wrappedValue = nil
+                }
+                .id(quote.id)
+            }
             if !state.attachments.items.isEmpty || state.attachments.failure != nil {
                 ChatAttachmentStrip(tray: state.attachments, onIntent: onIntent)
             }
@@ -346,7 +393,9 @@ public struct ChatComposer: View {
         .disabled(!layout.canSubmit)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: layout.canSubmit)
         .accessibilityLabel(layout.sendAccessibilityLabel(isUploading: state.isSubmitting))
-        .accessibilityHint(state.sendNotice?.title ?? submitControl.disabledReason ?? "")
+        .accessibilityHint(
+            state.sendNotice?.title ?? layout.quoteNotice?.message ?? submitControl.disabledReason ?? ""
+        )
         .accessibilityIdentifier("conversation.composer.send")
     }
 

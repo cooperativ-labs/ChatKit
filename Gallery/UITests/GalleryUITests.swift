@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// Real taps on ChatKit alone. The gallery's log lists every intent the host
 /// app heard, so "one intent per tap" is read rather than assumed.
@@ -260,4 +261,196 @@ final class GalleryUITests: XCTestCase {
         element("conversation.composer.send").tap()
         waitFor("sent") { self.log == ["send(Second;)"] }
     }
+
+    // MARK: - Quoting
+
+    private var quote: String { String(element("host.quote").label.dropFirst("quote: ".count)) }
+
+    /// One drawn line of a selectable text view. The view's own element
+    /// has no frame; each of its lines does.
+    private func line(_ words: String) -> XCUIElement {
+        app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+    }
+
+    private var askAboutThis: XCUIElement { app.menuItems["Ask about this"].firstMatch }
+
+    private func point(_ element: XCUIElement, x: CGFloat) -> XCUICoordinate {
+        element.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: element.frame.height / 2))
+    }
+
+    private static let bodyFont = UIFont.preferredFont(forTextStyle: .body)
+
+    private func width(_ text: String) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: Self.bodyFont]).width
+    }
+
+    /// Double-taps a word, then drags its handles sideways to the given
+    /// points, as a reader would. Automation cannot drag a handle onto
+    /// another line, so each selection stays on one.
+    private func select(
+        in element: XCUIElement, word: CGFloat, start: (CGFloat, CGFloat)?, end: (CGFloat, CGFloat)?
+    ) {
+        point(element, x: word).doubleTap()
+        if let start { point(element, x: start.0).press(forDuration: 0.6, thenDragTo: point(element, x: start.1)) }
+        if let end { point(element, x: end.0).press(forDuration: 0.6, thenDragTo: point(element, x: end.1)) }
+    }
+
+    /// All of "    let count = 2", its indentation included.
+    private func selectIndentedCode() {
+        let code = line("    let count = 2")
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+        let column = code.frame.width / 17
+        select(in: code, word: 5.5 * column, start: (4 * column, 0), end: (7 * column, 17 * column))
+    }
+
+    /// The whole first paragraph, link and emoji included.
+    private func selectProse() {
+        let prose = line("Results look good")
+        XCTAssertTrue(prose.waitForExistence(timeout: 5))
+        select(in: prose, word: width("Results") / 2, start: nil, end: (width("Results"), prose.frame.width - 1))
+    }
+
+    private func ask() {
+        XCTAssertTrue(askAboutThis.waitForExistence(timeout: 5))
+        askAboutThis.tap()
+    }
+
+    private func stageCode() {
+        selectIndentedCode()
+        ask()
+        waitFor("staged") { self.quote == "    let count = 2" }
+    }
+
+    func testAQuotedCodeLineIsSentAsExactlyTheFramedExcerptAndQuestion() {
+        open("quoting")
+        stageCode()
+        XCTAssertTrue(element("conversation.composer.quote").exists)
+        XCTAssertEqual(draft, "", "staging does not touch the draft")
+        XCTAssertEqual(log, [], "staging sends nothing")
+        waitFor("the field has the keyboard") { self.app.keyboards.count > 0 }
+        element("conversation.composer.field").typeText("Why two?")
+        element("conversation.composer.send").tap()
+        waitFor("sent once") { self.log == ["send(Quoted excerpt\\n>     let count = 2\\n\\nWhy two?;)"] }
+        XCTAssertEqual(draft, "")
+        XCTAssertEqual(quote, "")
+        XCTAssertFalse(element("conversation.composer.quote").exists)
+    }
+
+    func testAProseSelectionKeepsTheLinkLabelAndEmojiButNotTheLink() {
+        open("quoting")
+        selectProse()
+        ask()
+        waitFor("staged") { self.quote == "Results look good 🚀, see the guide." }
+        XCTAssertFalse(quote.contains("SENTINEL"))
+    }
+
+    func testOnlyTheAgentsRepliesOfferAQuote() {
+        open("quoting")
+        let prompt = line("Explain the")
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        point(prompt, x: prompt.frame.width - 10).doubleTap()
+        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 5), "the system menu stays")
+        XCTAssertFalse(askAboutThis.exists)
+    }
+
+    func testAHostThatDoesNotOptInKeepsTheSystemMenuAlone() {
+        open("idle")
+        let reply = line("It passes")
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        point(reply, x: 10).doubleTap()
+        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(askAboutThis.exists)
+    }
+
+    func testRemovingTheQuoteLeavesTheQuestionAndANewSelectionReplacesIt() {
+        open("quoting")
+        stageCode()
+        element("conversation.composer.field").typeText("Keep me")
+        element("conversation.composer.quote.remove").tap()
+        waitFor("removed") { self.quote == "" }
+        XCTAssertEqual(draft, "Keep me")
+        XCTAssertEqual(element("conversation.composer.field").value as? String, "Keep me")
+
+        stageCode()
+        selectProse()
+        ask()
+        waitFor("replaced") { self.quote.hasPrefix("Results look good") }
+        XCTAssertEqual(draft, "Keep me")
+        XCTAssertEqual(log, [])
+    }
+
+    func testARequestHidesTheActionAndGivesBackTheQuoteAndQuestion() {
+        open("quoting")
+        stageCode()
+        element("conversation.composer.field").typeText("Half")
+        happen("ask")
+        XCTAssertTrue(element("conversation.request.controls").waitForExistence(timeout: 5))
+        XCTAssertFalse(element("conversation.composer.quote").exists)
+        let prose = line("Results look good")
+        point(prose, x: 10).doubleTap()
+        XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(askAboutThis.exists, "no quote while a request has the footer")
+        happen("settle")
+        XCTAssertTrue(element("conversation.composer.quote").waitForExistence(timeout: 5))
+        XCTAssertEqual(quote, "    let count = 2")
+        XCTAssertEqual(draft, "Half")
+        XCTAssertEqual(log, [])
+    }
+
+    func testAStreamedReplyAndAStoppedTurnLeaveTheStagedQuoteAlone() {
+        open("quoting")
+        stageCode()
+        happen("stream")
+        happen("startTurn")
+        type("Why?")
+        XCTAssertTrue(element("conversation.composer.quoteNotice").waitForExistence(timeout: 5))
+        XCTAssertFalse(element("conversation.composer.send").isEnabled, "a quote is never queued")
+        XCTAssertFalse(element("conversation.composer.steer").exists, "nor steered")
+        element("conversation.stopTurn").tap()
+        waitFor("stopped") { self.log == ["cancelTurn(turnID: Optional(\"turn-1\"))"] }
+        XCTAssertEqual(quote, "    let count = 2")
+        XCTAssertTrue(element("conversation.composer.send").isEnabled)
+        element("conversation.composer.send").tap()
+        waitFor("sent") { self.log.last == "send(Quoted excerpt\\n>     let count = 2\\n\\nWhy?;)" }
+    }
+
+    func testAMenuOverTextThatChangedQuotesNothing() {
+        open("quoting")
+        happen("growLater")
+        let item = line("•\tSecond")
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        point(item, x: width("•") + 6 + width("Second") / 2).doubleTap()
+        XCTAssertTrue(askAboutThis.waitForExistence(timeout: 5))
+        waitFor("the block grew") { self.line("•\tSecond item more").exists }
+        if askAboutThis.exists { askAboutThis.tap() }
+        XCTAssertEqual(quote, "", "the reader selects again")
+        XCTAssertFalse(element("conversation.composer.quote").exists)
+        XCTAssertEqual(log, [])
+    }
+
+    func testAnotherConversationNeverReceivesTheQuote() {
+        open("quoting")
+        stageCode()
+        happen("switchChat")
+        waitFor("dropped") { self.quote == "" }
+        XCTAssertFalse(element("conversation.composer.quote").exists)
+        type("Fresh")
+        element("conversation.composer.send").tap()
+        waitFor("sent plain") { self.log == ["send(Fresh;)"] }
+    }
+
+    func testQuotingAnEarlierReplyLeavesTheReaderWhereTheyAre() {
+        open("quoting")
+        for _ in 0..<3 { app.swipeDown(velocity: .fast) }
+        let older = line("Reply to 2")
+        for _ in 0..<6 where !older.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(older.isHittable)
+        point(older, x: 10).doubleTap()
+        ask()
+        waitFor("staged") { self.quote == "Reply" }
+        XCTAssertTrue(element("conversation.jumpToLatest").exists, "not pulled to the newest row")
+        XCTAssertTrue(older.isHittable)
+    }
+
+
 }

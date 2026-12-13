@@ -22,6 +22,9 @@ public struct ChatComposerState: Equatable, Sendable {
     public var recording: ChatRecordingState
     /// Further items in the "+" menu, after the file sources.
     public var menu: [ChatHostAction]
+    /// Whether a reader can quote the agent's replies into the next message,
+    /// and how much. Off unless the host app turns it on.
+    public var quoting: ChatQuoting
 
     public init(
         placeholder: String = "Message",
@@ -34,7 +37,8 @@ public struct ChatComposerState: Equatable, Sendable {
         useCommands: ChatControl = .absent,
         attachments: ChatAttachmentTray = ChatAttachmentTray(),
         recording: ChatRecordingState = ChatRecordingState(),
-        menu: [ChatHostAction] = []
+        menu: [ChatHostAction] = [],
+        quoting: ChatQuoting = ChatQuoting()
     ) {
         self.placeholder = placeholder
         self.isEditable = isEditable
@@ -47,6 +51,7 @@ public struct ChatComposerState: Equatable, Sendable {
         self.attachments = attachments
         self.recording = recording
         self.menu = menu
+        self.quoting = quoting
     }
 }
 

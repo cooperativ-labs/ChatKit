@@ -24,7 +24,7 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "1.0.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "1.1.0")
 ```
 
 The host app turns its own data into a `ChatSnapshot`, binds the draft text, and handles each `ChatIntent`:
@@ -61,6 +61,32 @@ All three modifiers are optional. Without them the views use the system's colors
 - **Requests.** While one is pending, its controls take the composer's place. The composer comes back when it clears. The draft stays in the host app the whole time.
 - **Half-written answers** are kept by request and dropped when `conversationID` changes.
 - **Chrome.** `FloatingControl` draws a host app's own floating buttons in the composer's glass.
+
+### Quoting a reply
+
+Off unless the host app turns it on. A host that opts in binds a quote beside the draft and sets `ChatComposerState.quoting`:
+
+```swift
+composer.quoting = ChatQuoting(control: .enabled, messageByteLimit: 16 * 1024)
+
+ChatConversation(snapshot: snapshot, draft: $draft, quote: $quote, onIntent: handle)
+```
+
+- Selecting part of an agent's reply then offers **Ask about this** in the system's edit menu, beside Copy and the rest. Prose, headings, lists, Markdown quotes and the body of a code block can be quoted, one contiguous range in one block. The person's own messages, opening context, tool and event rows, request cards, tables, a code block's label and its Copy button cannot.
+- The quote is a `ChatQuote`: exactly the selected characters, with indentation, tabs and emoji kept, link labels without their targets, and leading and trailing line breaks dropped. A selection over `excerptByteLimit` (2 KiB of UTF-8 by default) is offered disabled, asking for less. A menu offered before the text changed, the conversation changed or a request arrived does nothing.
+- The composer shows it above the field, read-only and removable on its own. Typing and dictation change only the question. ChatKit drops the quote when `conversationID` changes or the conversation turns read-only.
+- Send emits `ChatIntent.send` with the typed question in `text` and the quote in `quote`. Write the body with `message.body`, or `ChatQuoteFormat.body(question:quote:)`, and check the snapshot again with `quoting.sendingProblem(...)` before taking it. Clear the draft and the quote together, and only once the message is taken.
+- A quoted question needs written text, no files and no slash command, and goes only directly: Send is off, with the reason, while the host would queue it, and Steer is hidden. Nothing is clipped to fit `messageByteLimit`.
+
+```text
+Quoted excerpt
+>     let count = 2
+>     publish(count)
+
+Why is count published here?
+```
+
+The identifiers in a `ChatQuote` are for scoping it on this device. They are not written into the body.
 
 ## Develop
 

@@ -51,11 +51,20 @@ public struct ChatOutgoingMessage: Equatable, Sendable {
     public var text: String
     /// The staged files that were on screen.
     public var fileIDs: [String]
+    /// The passage the question is about, kept apart from `text`. The host
+    /// app writes the body to send with `ChatQuoteFormat` once it takes the
+    /// message, and clears this quote with the draft.
+    public var quote: ChatQuote?
 
-    public init(text: String, fileIDs: [String] = []) {
+    public init(text: String, fileIDs: [String] = [], quote: ChatQuote? = nil) {
         self.text = text
         self.fileIDs = fileIDs
+        self.quote = quote
     }
+
+    /// What the agent receives: `text` alone, or the framed quote and then
+    /// `text`.
+    public var body: String { ChatQuoteFormat.body(question: text, quote: quote) }
 }
 
 /// What the person did with the mic. Taps and holds are told apart before

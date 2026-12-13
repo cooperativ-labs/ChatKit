@@ -1,4 +1,5 @@
 import ChatCore
+import Foundation
 import Observation
 
 enum GalleryScenario: String, CaseIterable {
@@ -21,6 +22,8 @@ enum GalleryScenario: String, CaseIterable {
     case unconfirmed
     /// A host that offers nothing beyond sending text.
     case minimal
+    /// Replies that can be quoted into the next message.
+    case quoting
 }
 
 /// The smallest host app that keeps ChatKit's promises: it re-checks each
@@ -31,10 +34,12 @@ enum GalleryScenario: String, CaseIterable {
 final class GalleryHost {
     /// What can happen without the person touching the conversation.
     enum Event: String, CaseIterable {
-        case append, stream, ask, askNext, settle, refuse, finishTurn, switchChat, loseAccess
+        case append, stream, growLater, ask, askNext, settle, refuse, startTurn, finishTurn, switchChat, loseAccess
     }
 
     var draft = ""
+    /// Kept apart from the draft, and cleared with it.
+    var quote: ChatQuote?
     /// Every intent, in the order it arrived, in a few words.
     private(set) var log: [String] = []
     private(set) var snapshot: ChatSnapshot
@@ -50,13 +55,14 @@ final class GalleryHost {
         log.append(Self.words(intent))
         switch intent {
         case .send(let message):
-            guard composer?.submit.mode == .send, take(message) else { return }
-            append(.message(ChatMessage(id: next("sent"), role: .user, text: message.text)))
+            guard composer?.submit.mode == .send, quoteMaySend(message), take(message) else { return }
+            // The one plain body, as the agent and the transcript see it.
+            append(.message(ChatMessage(id: next("sent"), role: .user, text: message.body)))
         case .queue(let message):
-            guard composer?.submit.mode.queues == true, take(message) else { return }
+            guard message.quote == nil, composer?.submit.mode.queues == true, take(message) else { return }
             snapshot.waiting.append(ChatWaitingMessage(id: next("waiting"), text: message.text, steer: .enabled))
         case .steer(let message, let turnID):
-            guard turnID == snapshot.turnControls.turnID, take(message) else { return }
+            guard message.quote == nil, turnID == snapshot.turnControls.turnID, take(message) else { return }
             append(.message(ChatMessage(id: next("steered"), role: .user, text: message.text)))
         case .editWaiting(let id):
             guard let message = snapshot.waiting.first(where: { $0.id == id }) else { return }
@@ -92,15 +98,36 @@ final class GalleryHost {
         }
     }
 
+    /// The same check the composer made, made again with what is true now.
+    private func quoteMaySend(_ message: ChatOutgoingMessage) -> Bool {
+        guard let quote = message.quote else { return true }
+        guard let composer, quote.conversationID == snapshot.conversationID else { return false }
+        return composer.quoting.sendingProblem(
+            question: message.text, quote: quote,
+            stagedFileCount: message.fileIDs.count, mode: composer.submit.mode
+        ) == nil
+    }
+
     private func take(_ message: ChatOutgoingMessage) -> Bool {
-        guard message.text == draft, message.fileIDs == composer?.attachments.items.map(\.id) else { return false }
+        guard message.text == draft, message.quote == quote,
+              message.fileIDs == composer?.attachments.items.map(\.id) else { return false }
         draft = ""
+        quote = nil
         composer?.attachments.items = []
         return true
     }
 
+    /// Line breaks and tabs written out, so one line shows the exact body.
+    static func escaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\t", with: "\\t")
+    }
+
     private static func words(_ intent: ChatIntent) -> String {
         switch intent {
+        case .send(let message) where message.quote != nil:
+            "send(\(escaped(message.body));\(message.fileIDs.joined(separator: ",")))"
         case .send(let message): "send(\(message.text);\(message.fileIDs.joined(separator: ",")))"
         case .queue(let message): "queue(\(message.text);\(message.fileIDs.joined(separator: ",")))"
         case .steer(let message, let turn): "steer(\(message.text);\(turn))"
@@ -117,6 +144,13 @@ final class GalleryHost {
             append(.message(ChatMessage(id: next("reply"), role: .assistant, text: "Reply \(count)\n\nwith a second line.")))
         case .stream:
             stream()
+        case .growLater:
+            // A token lands in the newest reply's last block while the reader
+            // is looking at it.
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(8))
+                grow()
+            }
         case .ask:
             ask(Self.request("first"))
         case .askNext:
@@ -127,11 +161,17 @@ final class GalleryHost {
         case .refuse:
             guard let id = snapshot.pendingRequest?.requestID else { return }
             update(id) { $0.answer = ChatAnswerStatus(choice: "your answer", outcome: .refused("The host said no.")) }
+        case .startTurn:
+            snapshot.phase = .working
+            snapshot.turnControls = ChatTurnControls(turnID: next("turn"), cancel: .enabled, steer: .enabled)
+            composer?.submit = ChatSubmitControl(mode: .queueOnHost)
         case .finishTurn:
             snapshot.phase = .idle
             snapshot.turnControls = ChatTurnControls()
             composer?.submit = ChatSubmitControl()
         case .switchChat:
+            // The quote is left for ChatKit to drop: it belongs to the old
+            // conversation, and must not reach the new one either way.
             snapshot = Self.snapshot(.idle, id: next("chat"))
             draft = ""
         case .loseAccess:
@@ -139,6 +179,7 @@ final class GalleryHost {
                 id: "lost", kind: .readOnly, title: "You no longer have access to this conversation."
             ))
             draft = ""
+            quote = nil
         }
     }
 
@@ -150,6 +191,14 @@ final class GalleryHost {
         let text = message.text + "\n\n" + (1...6).map { "Streamed line \($0)" }.joined(separator: "\n") + "\n\nStreamed end"
         let last = snapshot.turns[turn].entries.indices.last!
         snapshot.turns[turn].entries[last] = .message(ChatMessage(id: message.id, role: .assistant, text: text))
+    }
+
+    private func grow() {
+        guard let turn = snapshot.turns.indices.last,
+              case .message(let message) = snapshot.turns[turn].entries.last, message.role == .assistant
+        else { return }
+        let last = snapshot.turns[turn].entries.indices.last!
+        snapshot.turns[turn].entries[last] = .message(ChatMessage(id: message.id, role: .assistant, text: message.text + " more"))
     }
 
     private func ask(_ request: ChatRequest) {
@@ -325,10 +374,37 @@ final class GalleryHost {
             )]
         case .minimal:
             composer = ChatComposerState()
+        case .quoting:
+            snapshot.turns = (1...6).map { turn("turn\($0)", prompt: "Question \($0)", reply: "Reply to \($0)\n\n" + reply) }
+            snapshot.turns.append(ChatTurn(
+                id: "q", prompt: ChatMessage(id: "q", role: .user, text: "Explain the **build** step"),
+                entries: [
+                    .activity(ChatActivityGroup(id: "qt", tools: [
+                        ChatTool(id: "qt1", name: "Bash", summary: "SENTINEL-TOOL swift build", status: .succeeded),
+                    ])),
+                    .message(ChatMessage(id: "qa", role: .assistant, text: quotable)),
+                ],
+                isNewest: true
+            ))
+            snapshot.paging = ChatPaging(tailID: "qa")
+            composer.quoting = ChatQuoting(control: .enabled, messageByteLimit: 16 * 1024)
         }
         snapshot.input = .composer(composer)
         return snapshot
     }
+
+    private static let quotable = """
+    Results look good 🚀, see the [guide](https://example.com/SENTINEL-URL).
+
+    ```swift
+    if ready {
+        let count = 2
+    }
+    ```
+
+    - First item
+    - Second item
+    """
 
     private static let reply = """
     ## Result
