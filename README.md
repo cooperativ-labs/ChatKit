@@ -116,7 +116,7 @@ Each app pins one exact version and moves when it is ready. Neither needs the ot
 
 1. In Xcode, select the project, open Package Dependencies, and set ChatKit's exact version. In the file itself that is `version` under `XCRemoteSwiftPackageReference "ChatKit"`.
 2. Resolve with `xcodebuild -resolvePackageDependencies -project <project> -scheme <scheme>`. Commit `project.pbxproj` and the `Package.resolved` beside it together. `Package.resolved` must name ChatKit once, with the tag's commit.
-3. In Latch, also run `swift package --package-path apps/LatchMobile update ChatKit`, so the package's own tests use the same version. `LatchMobileDictation.xcworkspace` has a `Package.resolved` of its own; open it once to update that.
+3. In Latch, also run `swift package --package-path apps/LatchMobile update ChatKit`, so the package's own tests use the same version. `LatchMobileDictation.xcworkspace` has a `Package.resolved` of its own: resolve it too, with `-workspace`. Resolve both without `LATCH_DICTATIONKIT=0`, which removes DictationKit from the file.
 4. Run the app's tests and compare the screenshots.
 
 `LatchChatAdapter` accepts any `ChatCore` 1.x. A minor or patch release therefore needs no new Latch kit archive, and Overlord Mobile keeps the one it has. A major release does: move the adapter's range in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`, publish a kit, and move Overlord Mobile to the kit and to ChatKit in one change.
