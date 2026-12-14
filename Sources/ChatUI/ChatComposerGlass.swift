@@ -89,8 +89,8 @@ struct ChatFooterLeading: LayoutValueKey {
 struct ChatComposerFooterRow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width }
-        let height = lines(subviews, width: width).reduce(0) { $0 + height($1, subviews) }
-        return CGSize(width: width, height: max(height, ChatComposerMetrics.hitTarget))
+        let total = lines(subviews, width: width).reduce(0) { $0 + height($1, subviews) }
+        return CGSize(width: width, height: max(total, ChatComposerMetrics.hitTarget))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
