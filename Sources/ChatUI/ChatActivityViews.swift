@@ -1,64 +1,202 @@
 import ChatCore
 import SwiftUI
 
-/// A run of tool calls as one line: the live call while running, a count once
-/// settled. Settled runs start collapsed; expanding shows each call in order.
-struct ChatActivityDisclosure: View, Equatable {
+struct ChatActivityDisclosure: View {
     let group: ChatActivityGroup
-
-    @State private var isExpanded = false
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.group == rhs.group }
+    let inspection: ChatActivityInspection
+    let paged: Bool
+    let onInspect: () -> Void
 
     var body: some View {
-        DisclosureGroup(isExpanded: $isExpanded) {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(group.tools) { tool in
-                    ChatToolRow(tool: tool)
-                }
+        let tally = ChatActivityTally(tools: group.tools)
+        let single = group.tools.count == 1 ? group.tools.first : nil
+        let scope = ChatActivityInspection.Scope.run(group)
+        ChatActivityPanel(
+            scope: scope, inspection: inspection, tally: tally, detailCount: group.tools.count, paged: paged,
+            title: single?.descriptor.title, status: single?.status.displayLabel,
+            symbol: single.map { toolSymbol($0.status) } ?? groupSymbol(tally),
+            offersFailureFilter: single == nil,
+            firstFailedCall: { group.tools.first { $0.status == .failed }?.id },
+            onInspect: onInspect
+        ) { limit in
+            ForEach(group.tools.prefix(limit)) { tool in
+                toolRow(tool, in: scope)
             }
-            .padding(.top, 4)
-        } label: {
-            HStack(spacing: 6) {
-                if group.isRunning {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: group.failedCount > 0 ? "exclamationmark.circle" : "checkmark.circle")
-                }
-                Text(group.summary)
-                    .lineLimit(1)
+        } failures: { limit in
+            ForEach(Array(group.tools.lazy.filter { $0.status == .failed }.prefix(limit))) { tool in
+                toolRow(tool, in: scope)
             }
-            .chatFont(.caption)
-            .foregroundStyle(.secondary)
         }
-        .tint(.secondary)
-        .accessibilityIdentifier("conversation.activity.disclosure")
+    }
+
+    private func toolRow(_ tool: ChatTool, in scope: ChatActivityInspection.Scope) -> some View {
+        ChatToolRow(tool: tool) { isFocused in
+            inspection.focusTool(tool.id, in: scope, isFocused: isFocused)
+        }
+    }
+
+    private func groupSymbol(_ tally: ChatActivityTally) -> String {
+        if tally.running > 0 { return "circle.dashed" }
+        if tally.failed > 0 { return "exclamationmark.circle" }
+        return tally.total > 0 && tally.succeeded == tally.total ? "checkmark.circle" : "circle"
+    }
+}
+
+/// Keep the native disclosure and the failure button as separate controls.
+/// The detail below spans the full width of both controls.
+private struct ChatActivityPanel<Detail: View, Failures: View>: View {
+    let scope: ChatActivityInspection.Scope
+    let inspection: ChatActivityInspection
+    let tally: ChatActivityTally
+    let detailCount: Int
+    let paged: Bool
+    var title: String?
+    var status: String?
+    let symbol: String
+    var offersFailureFilter = true
+    var firstFailedCall: () -> String? = { nil }
+    let onInspect: () -> Void
+    @ViewBuilder let detail: (Int) -> Detail
+    @ViewBuilder let failures: (Int) -> Failures
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatColors) private var colors
+    @AccessibilityFocusState private var focusedControl: Control?
+    @FocusState private var keyboardControl: Control?
+
+    private enum Control: Hashable { case disclosure, failures, all }
+
+    var body: some View {
+        let choice = inspection.choice(in: scope)
+        let filtering = choice?.mode == .failures
+        let separateFailure = (offersFailureFilter && tally.failed > 0) || filtering
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+
+        VStack(alignment: .leading, spacing: 6) {
+            headerLayout {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { inspection.choice(in: scope) != nil },
+                    set: { expanded in
+                        if expanded {
+                            onInspect()
+                            inspection.open(scope, mode: .all)
+                        } else {
+                            inspection.close(scope)
+                        }
+                    }
+                )) {
+                    EmptyView()
+                } label: {
+                    Label {
+                        Text(header(includesFailures: !separateFailure, separator: " · "))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: symbol).accessibilityHidden(true)
+                    }
+                    .accessibilityLabel(header(includesFailures: true, separator: ", "))
+                }
+                .tint(.secondary)
+                .accessibilityIdentifier("conversation.activity.disclosure")
+                .accessibilityFocused($focusedControl, equals: .disclosure)
+                .focused($keyboardControl, equals: .disclosure)
+
+                if separateFailure {
+                    Button {
+                        onInspect()
+                        inspection.open(scope, mode: .failures, focusing: firstFailedCall())
+                    } label: {
+                        Text("\(tally.failed) failed")
+                            .foregroundStyle(tally.failed == 0 ? Color.secondary : colors.failure)
+                            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tally.failed == 1
+                        ? "Show 1 failed operation" : "Show \(tally.failed) failed operations")
+                    .accessibilityIdentifier("conversation.activity.failures")
+                    .accessibilityFocused($focusedControl, equals: .failures)
+                    .focused($keyboardControl, equals: .failures)
+                }
+            }
+
+            if let choice {
+                if filtering {
+                    let operations = tally.total == 1 ? "operation" : "operations"
+                    Button("All \(tally.total)") { inspection.open(scope, mode: .all) }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Show all \(tally.total) \(paged ? "loaded " : "")\(operations)")
+                        .accessibilityIdentifier("conversation.activity.all")
+                        .accessibilityFocused($focusedControl, equals: .all)
+                        .focused($keyboardControl, equals: .all)
+                    if tally.failed == 0 {
+                        Text("No failed operations")
+                    } else {
+                        failures(choice.visibleLimit)
+                    }
+                } else {
+                    detail(choice.visibleLimit)
+                }
+                if (filtering ? tally.failed : detailCount) > choice.visibleLimit {
+                    Button("Show more") { inspection.showMore(in: scope) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("conversation.activity.more")
+                }
+            }
+        }
+        .chatFont(.caption)
+        .foregroundStyle(.secondary)
+        .transaction { if reduceMotion { $0.animation = nil } }
+        .onChange(of: choice?.anchor) { _, new in
+            if focusedControl != nil || keyboardControl != nil { inspection.focus(new, isFocused: true) }
+        }
+        .onChange(of: focusedControl != nil || keyboardControl != nil) { _, isFocused in
+            inspection.focus(choice?.anchor, isFocused: isFocused)
+        }
+    }
+
+    private func header(includesFailures: Bool, separator: String) -> String {
+        if let title, let status, !offersFailureFilter {
+            return [title, status].joined(separator: separator)
+        }
+        let labels = tally.labels(loaded: paged, includesFailures: includesFailures)
+        let parts = [title, status].compactMap { $0 } + labels
+        return parts.isEmpty ? "Operations" : parts.joined(separator: separator)
     }
 }
 
 private struct ChatToolRow: View {
     let tool: ChatTool
+    var agentPath: [String] = []
+    var onFocus: (Bool) -> Void = { _ in }
+    @AccessibilityFocusState private var statusFocused: Bool
 
     var body: some View {
         let descriptor = tool.descriptor
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol)
-                .accessibilityLabel(statusLabel)
+            Image(systemName: toolSymbol(tool.status))
+                .accessibilityHidden(true)
             Image(systemName: descriptor.symbolName)
                 .frame(width: 16)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(descriptor.title).chatFont(.caption, .medium)
-                    if let provider = descriptor.provider {
-                        Text(provider).chatFont(.caption2).foregroundStyle(.tertiary)
-                    }
+                if !agentPath.isEmpty {
+                    Text(agentPath.joined(separator: " › ")).chatFont(.caption2)
+                }
+                Text("\(descriptor.title) · \(tool.status.displayLabel)")
+                    .chatFont(.caption, .medium)
+                    .accessibilityFocused($statusFocused)
+                    .onChange(of: statusFocused) { _, isFocused in onFocus(isFocused) }
+                if let provider = descriptor.provider {
+                    Text(provider).chatFont(.caption2).foregroundStyle(.secondary)
                 }
                 if !tool.summary.isEmpty {
                     Text(tool.summary)
                         .chatFont(.caption2)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
                         .textSelection(.enabled)
                 }
             }
@@ -66,23 +204,14 @@ private struct ChatToolRow: View {
         }
         .foregroundStyle(.secondary)
     }
+}
 
-    private var symbol: String {
-        switch tool.status {
-        case .running: "circle.dashed"
-        case .succeeded: "checkmark.circle"
-        case .failed: "xmark.circle"
-        case .other: "circle"
-        }
-    }
-
-    private var statusLabel: String {
-        switch tool.status {
-        case .running: "Running"
-        case .succeeded: "Succeeded"
-        case .failed: "Failed"
-        case .other(let value): value
-        }
+private func toolSymbol(_ status: ChatToolStatus) -> String {
+    switch status {
+    case .running: "circle.dashed"
+    case .succeeded: "checkmark.circle"
+    case .failed: "xmark.circle"
+    case .other: "circle"
     }
 }
 
@@ -90,19 +219,28 @@ private struct ChatToolRow: View {
 /// whatever a subagent did inside its own card.
 struct ChatAgentEventRow: View {
     let event: ChatAgentEvent
+    let inspection: ChatActivityInspection
+    let paged: Bool
+    let onInspect: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             switch event.content {
             case .subagent(let subagent):
-                DisclosureGroup {
+                ChatActivityPanel(
+                    scope: .agent(event.id), inspection: inspection,
+                    tally: ChatActivityTally(events: event.children), detailCount: event.children.count, paged: paged,
+                    title: subagent.displayName, status: subagent.progress.label, symbol: "person.2",
+                    onInspect: onInspect
+                ) { limit in
                     if !subagent.summary.isEmpty { Text(subagent.summary).textSelection(.enabled) }
-                    ForEach(event.children) { child in
-                        ChatAgentEventRow(event: child)
+                    ForEach(event.children.prefix(limit)) { child in
+                        ChatAgentEventRow(event: child, inspection: inspection, paged: paged, onInspect: onInspect)
                     }
-                } label: {
-                    Label(subagent.name.isEmpty ? "Subagent" : subagent.name, systemImage: "person.2")
-                    Text(subagent.progress.label).foregroundStyle(.secondary)
+                } failures: { limit in
+                    ForEach(ChatActivityTally.failures(in: event.children).prefix(limit)) { failure in
+                        ChatToolRow(tool: failure.tool, agentPath: failure.agentPath)
+                    }
                 }
             case .checklist(let checklist):
                 checklistView(checklist)
@@ -120,7 +258,7 @@ struct ChatAgentEventRow: View {
             case .message(let message):
                 ChatMarkdownView(text: message.text, style: .footnote)
             case .tool(let tool):
-                Label(tool.summary.isEmpty ? tool.name : tool.summary, systemImage: Self.symbol(tool.status))
+                ChatToolRow(tool: tool)
             case .request(let request):
                 Label(request.prompt, systemImage: "questionmark.bubble")
                 Text(request.outcome)
@@ -156,15 +294,6 @@ struct ChatAgentEventRow: View {
         case .running: "clock"
         case .succeeded: "checkmark.circle"
         case .failed: "xmark.circle"
-        }
-    }
-
-    private static func symbol(_ status: ChatToolStatus) -> String {
-        switch status {
-        case .running: "clock"
-        case .succeeded: "checkmark.circle"
-        case .failed: "xmark.circle"
-        case .other: "circle"
         }
     }
 

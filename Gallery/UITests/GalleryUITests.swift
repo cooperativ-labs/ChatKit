@@ -10,9 +10,9 @@ final class GalleryUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func open(_ scenario: String) {
+    private func open(_ scenario: String, _ extra: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments = ["-scenario", scenario, "-controls"]
+        app.launchArguments = ["-scenario", scenario, "-controls"] + extra
         app.launch()
         XCTAssertTrue(element("host.log").waitForExistence(timeout: 20))
     }
@@ -66,6 +66,46 @@ final class GalleryUITests: XCTestCase {
     }
 
     // MARK: - One intent per tap
+
+    func testActivityFailureInspectionSurvivesAStatusCorrection() {
+        open("activity")
+        let disclosure = element("conversation.activity.disclosure")
+        let failures = element("conversation.activity.failures")
+        XCTAssertTrue(disclosure.label.contains("1 running"))
+        XCTAssertTrue(disclosure.label.contains("1 failed"))
+        XCTAssertEqual(failures.label, "Show 1 failed operation")
+        XCTAssertFalse(app.staticTexts["Running command detail"].exists)
+        failures.tap()
+        XCTAssertTrue(app.staticTexts["Failed call detail"].exists)
+        XCTAssertFalse(app.staticTexts["Running command detail"].exists)
+
+        element("host.correctActivity").tap()
+        XCTAssertTrue(app.staticTexts["No failed operations"].exists)
+        element("conversation.activity.all").tap()
+        XCTAssertTrue(app.staticTexts["Running command detail"].exists)
+        XCTAssertTrue(app.staticTexts["Failed call detail"].exists)
+        XCTAssertTrue(element("conversation.jumpToLatest").exists)
+
+        disclosure.tap()
+        XCTAssertFalse(app.staticTexts["Running command detail"].exists)
+        disclosure.tap()
+        XCTAssertTrue(app.staticTexts["Running command detail"].exists)
+    }
+
+    func testActivityFindsLateFailuresAndOffersMoreOrderedDetail() {
+        open("activityLong")
+        element("conversation.activity.failures").tap()
+        XCTAssertTrue(app.staticTexts["Call 35 detail"].exists)
+        element("conversation.activity.all").tap()
+        XCTAssertTrue(app.staticTexts["Call 1 detail"].exists)
+        XCTAssertFalse(app.staticTexts["Call 35 detail"].exists)
+        let more = element("conversation.activity.more")
+        let transcript = element("conversation.transcript")
+        for _ in 0..<6 where !more.isHittable { transcript.swipeUp() }
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Call 35 detail"].exists)
+        XCTAssertFalse(more.exists)
+    }
 
     func testATapSendsOnceAndADoubleTapDoesNotSendTwice() {
         open("idle")
@@ -452,5 +492,227 @@ final class GalleryUITests: XCTestCase {
         XCTAssertTrue(older.isHittable)
     }
 
+    // MARK: - The queue
 
+    private var header: XCUIElement { element("conversation.queued.header") }
+
+    private func count(_ id: String) -> Int {
+        app.descendants(matching: .any).matching(identifier: id).count
+    }
+
+    private func attach(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testNothingWaitingShowsNoQueue() {
+        open("working")
+        XCTAssertTrue(element("conversation.composer.field").waitForExistence(timeout: 5))
+        XCTAssertFalse(header.exists)
+        XCTAssertFalse(element("conversation.composer.timingHint").exists, "nothing to queue yet")
+        attach("queue-empty")
+    }
+
+    func testQueueAndSteerSayWhenTheyTakeEffect() {
+        open("working")
+        type("Later")
+        let send = element("conversation.composer.send"), steer = element("conversation.composer.steer")
+        XCTAssertEqual(send.label, "Queue message")
+        XCTAssertEqual(
+            element("conversation.composer.timingHint").label,
+            "Queue waits for the next turn. Steer updates this one."
+        )
+        XCTAssertTrue(steer.isEnabled)
+        XCTAssertTrue(element("conversation.stopTurn").isEnabled)
+        attach("queue-and-steer")
+        send.tap()
+        waitFor("queued") { self.log == ["queue(Later;)"] }
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.label.hasPrefix("1 queued · On host"), header.label)
+        XCTAssertEqual(header.value as? String, "Expanded", "a queue starts open")
+    }
+
+    func testFoldingAndRedrawingTheQueueSendNothing() {
+        open("queueMany")
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertTrue(header.label.hasPrefix("4 queued · On host"), header.label)
+        XCTAssertTrue(header.label.contains("1 change failed"), header.label)
+        attach("queue-many")
+        header.tap()
+        waitFor("folded") { self.header.value as? String == "Collapsed" }
+        XCTAssertTrue(header.label.contains("Next up · Run the tests next"), header.label)
+        XCTAssertTrue(header.label.contains("1 change failed"), "a failure stays in sight")
+        XCTAssertFalse(element("conversation.queued.message").exists)
+        attach("queue-folded")
+        happen("stream")
+        happen("append")
+        XCTAssertEqual(header.value as? String, "Collapsed", "a redraw leaves it folded")
+        happen("ask")
+        XCTAssertTrue(element("conversation.request.controls").waitForExistence(timeout: 5))
+        XCTAssertEqual(header.value as? String, "Collapsed", "so does a request")
+        header.tap()
+        waitFor("opened") { self.header.value as? String == "Expanded" }
+        XCTAssertEqual(log, [])
+    }
+
+    func testAnotherConversationStartsWithItsQueueOpen() {
+        open("queueOne")
+        header.tap()
+        waitFor("folded") { self.header.value as? String == "Collapsed" }
+        happen("switchChat")
+        XCTAssertFalse(header.exists)
+        happen("startTurn")
+        type("Next")
+        element("conversation.composer.send").tap()
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        XCTAssertEqual(header.value as? String, "Expanded")
+    }
+
+    func testEditAsksBeforeAddingToADraftAndCancelDoesNothing() {
+        open("queueOne")
+        type("Include the logs")
+        element("conversation.queued.edit").tap()
+        let alert = app.alerts["Add to the end of your draft?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["Sending it again puts it last."].exists)
+        attach("edit-confirmation")
+        alert.buttons["Cancel"].tap()
+        XCTAssertEqual(draft, "Include the logs")
+        XCTAssertEqual(log, [])
+
+        element("conversation.queued.edit").tap()
+        alert.buttons["Add to draft"].tap()
+        waitFor("appended once, after a blank line") { self.draft == "Include the logs\n\nRun the tests next" }
+        XCTAssertEqual(log, ["editWaiting(messageID: \"first\")"])
+        XCTAssertFalse(header.exists)
+    }
+
+    func testAnAgreementIsWithdrawnWhenItsMessageHasLeft() {
+        open("queueOne")
+        type("Mine")
+        happen("flushLater")
+        element("conversation.queued.edit").tap()
+        let alert = app.alerts["Add to the end of your draft?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        waitFor("withdrawn") { !alert.exists }
+        XCTAssertFalse(header.exists, "because its message left")
+        XCTAssertEqual(draft, "Mine")
+        XCTAssertEqual(log, [])
+    }
+
+    func testStagedFilesHoldEditAndSayWhy() {
+        open("queueOne")
+        XCTAssertTrue(element("conversation.queued.edit").isEnabled)
+        open("waitingHere")
+        XCTAssertFalse(element("conversation.composer.send").isEnabled)
+        XCTAssertEqual(element("conversation.composer.send").label, "Queue message")
+        XCTAssertTrue(element("conversation.composer.reason").exists)
+        XCTAssertFalse(element("conversation.composer.steer").exists)
+        attach("files-cannot-wait")
+    }
+
+    func testEachRowActionIsAskedForOnce() {
+        open("queueMany")
+        element("conversation.queued.steer").tap()
+        waitFor("steered") { self.log == ["steerWaiting(messageID: \"first\", turnID: \"turn-1\")"] }
+        element("conversation.queued.remove").tap()
+        waitFor("removed") { self.log.count == 2 }
+        XCTAssertTrue(header.label.hasPrefix("2 queued"), header.label)
+    }
+
+    func testAPendingSteerIsShownApartAndNotCounted() {
+        open("steering")
+        let steer = element("conversation.queued.pendingSteer")
+        XCTAssertTrue(steer.waitForExistence(timeout: 5))
+        XCTAssertEqual(steer.label, "Steering…")
+        XCTAssertTrue(header.label.hasPrefix("1 queued"), header.label)
+        attach("pending-steer")
+        header.tap()
+        XCTAssertTrue(steer.exists, "folding the queue keeps it in sight")
+        XCTAssertEqual(log, [])
+    }
+
+    func testAHeldSteerStaysDrawnAndSaysWhy() {
+        open("steerHeld")
+        type("Now")
+        let steer = element("conversation.composer.steer")
+        XCTAssertTrue(steer.exists)
+        XCTAssertFalse(steer.isEnabled)
+        XCTAssertEqual(element("conversation.composer.reason").label, "Steer: Checking access.")
+        XCTAssertFalse(element("conversation.queued.steer").isEnabled)
+        XCTAssertEqual(element("conversation.queued.reason").label, "Checking access.")
+        XCTAssertTrue(element("conversation.stopTurn").isEnabled, "Stop does not depend on Steer")
+        attach("steer-held")
+    }
+
+    func testARequestKeepsTheQueueAndHoldsWhatWouldChangeTheDraft() {
+        open("queueRequest")
+        XCTAssertTrue(element("conversation.request.controls").waitForExistence(timeout: 5))
+        XCTAssertFalse(element("conversation.composer.field").exists)
+        XCTAssertTrue(header.label.hasPrefix("2 queued"), header.label)
+        XCTAssertFalse(element("conversation.queued.edit").isEnabled)
+        XCTAssertFalse(element("conversation.queued.steer").isEnabled)
+        XCTAssertTrue(element("conversation.queued.remove").isEnabled)
+        XCTAssertEqual(element("conversation.queued.reason").label, "Answer the request first.")
+        XCTAssertTrue(element("conversation.stopTurn").isHittable)
+        attach("request-takeover")
+    }
+
+    /// The narrowest phone, the largest size the controls follow and past it,
+    /// in the system's faces and a host app's own.
+    func testControlsWrapWithoutShrinkingAtNarrowWidthsAndLargeText() {
+        for (name, size, theme) in [
+            ("narrow", "UICTContentSizeCategoryL", "system"),
+            ("narrow-large", "UICTContentSizeCategoryAccessibilityL", "system"),
+            ("narrow-custom", "UICTContentSizeCategoryL", "custom"),
+            ("narrow-large-custom", "UICTContentSizeCategoryAccessibilityXXXL", "custom"),
+        ] {
+            open("queueOne", ["-width", "320", "-theme", theme, "-UIPreferredContentSizeCategoryName", size])
+            type("Later")
+            let field = element("conversation.composer.field").frame
+            let keyboard = app.keyboards.firstMatch
+            let bottom = keyboard.exists ? keyboard.frame.minY : app.frame.maxY
+            for id in ["composer.send", "composer.steer", "composer.dictate", "composer.more", "stopTurn"] {
+                let button = element("conversation." + id)
+                XCTAssertTrue(button.isHittable, "\(id) \(name)")
+                XCTAssertLessThanOrEqual(button.frame.maxY, bottom, "\(id) \(name) is above the keyboard")
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.5, "\(id) \(name)")
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.5, "\(id) \(name)")
+                XCTAssertGreaterThanOrEqual(button.frame.minX, field.minX - 24, "\(id) \(name)")
+                XCTAssertLessThanOrEqual(button.frame.maxX, field.maxX + 24, "\(id) \(name)")
+            }
+            XCTAssertGreaterThanOrEqual(header.frame.height, 43.5, name)
+            attach(name)
+        }
+    }
+
+    /// At the largest sizes the keyboard leaves no room for the list.
+    func testAtLargeTextTheHeaderPutsTheKeyboardAwayToShowTheQueue() {
+        open("queueOne", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        type("Later")
+        waitFor("folded for want of room") { self.header.value as? String == "Collapsed" }
+        XCTAssertFalse(element("conversation.queued.message").exists)
+        header.tap()
+        waitFor("opened") { self.header.value as? String == "Expanded" }
+        XCTAssertTrue(element("conversation.queued.message").exists)
+        XCTAssertEqual(draft, "Later")
+        XCTAssertEqual(log, [])
+    }
+
+    func testTheQueuePassesTheAccessibilityAudit() throws {
+        for scenario in ["queueMany", "steering", "queueRequest"] {
+            open(scenario)
+            XCTAssertTrue(header.waitForExistence(timeout: 5))
+            try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .trait]) { issue in
+                // This audits the queue. The gallery's own yellow host strip
+                // is not ChatKit's, the system draws a scroll view's indicator,
+                // and a code block's Copy button belongs to the transcript.
+                guard let element = issue.element else { return false }
+                return element.identifier.hasPrefix("host.") || element.label.contains("scroll bar")
+                    || element.label.hasPrefix("Copy")
+            }
+        }
+    }
 }

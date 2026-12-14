@@ -80,4 +80,15 @@ final class ChatTailFollowStateTests: XCTestCase {
         XCTAssertEqual(follow.itemsAppended(tailIsRendered: false), .none)
         XCTAssertTrue(follow.hasUnseenItems)
     }
+
+    func testActivityInspectionHoldsTheViewportThroughResizesAndNewOutput() {
+        var follow = ChatTailFollowState()
+        follow.inspectActivity()
+        follow.viewportMoved(distanceFromBottom: 0, isUserDriven: false)
+        XCTAssertEqual(follow.itemsAppended(), .none)
+        XCTAssertEqual(follow.historyPrepended(anchorID: nil), .none)
+        XCTAssertTrue(follow.showsJumpToLatest)
+        XCTAssertEqual(follow.jumpToLatest(reduceMotion: true), .scrollToTail(animated: false))
+        XCTAssertTrue(follow.isFollowing)
+    }
 }

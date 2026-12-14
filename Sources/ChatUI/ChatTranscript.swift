@@ -20,8 +20,13 @@ public struct ChatTranscript: View {
         // Another conversation starts over: its own scroll position, nothing
         // expanded.
         ChatTranscriptContent(snapshot: snapshot, onIntent: onIntent)
-            .id(snapshot.conversationID)
+            .id(Identity(conversationID: snapshot.conversationID, unavailable: snapshot.phase == .unavailable))
             .chatControlFont(.body)
+    }
+
+    private struct Identity: Hashable {
+        let conversationID: String
+        let unavailable: Bool
     }
 }
 
@@ -32,33 +37,41 @@ private struct ChatTranscriptContent: View {
     @State private var follow = ChatTailFollowState()
     @State private var viewportHeight: CGFloat = 0
     @State private var userIsDragging = false
+    @State private var tail = ChatTailRowSize()
+    @State private var inspection = ChatActivityInspection()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var paging: ChatPaging { snapshot.paging }
 
     var body: some View {
+        let tailRow = tailRow
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if let context = snapshot.openingContext {
-                        ChatOpeningContextRow(context: context)
-                            .equatable()
-                            .id(context.id)
+                VStack(alignment: .leading, spacing: 12) {
+                    // History is lazy. The newest turn is not: a reply
+                    // streaming in it can grow or shrink by thousands of
+                    // points between frames (a capped fence at large text),
+                    // and a lazy stack holding such a row sometimes kept
+                    // none of its rows on screen until a touch (coo:1503,
+                    // both apps). Its rows join the lazy part when a new
+                    // turn starts, and are made again there: a selection in
+                    // them is cleared then. Usually the reader's own send
+                    // has already cleared it.
+                    if hasHistory {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            if let context = snapshot.openingContext {
+                                ChatOpeningContextRow(context: context)
+                                    .equatable()
+                                    .id(context.id)
+                            }
+                            earlierControl
+                            ForEach(snapshot.turns.dropLast()) { turn in
+                                rows(of: turn, tailRow: tailRow)
+                            }
+                        }
                     }
-                    earlierControl
-                    ForEach(snapshot.turns) { turn in
-                        if let prompt = turn.prompt {
-                            // Equatable rows let a tail update re-render only
-                            // the row whose content changed.
-                            ChatMessageRow(message: prompt)
-                                .equatable()
-                                .id(prompt.id)
-                        }
-                        ForEach(turn.entries) { entry in
-                            ChatEntryRow(entry: entry)
-                                .equatable()
-                                .id(entry.id)
-                        }
+                    if let newest = snapshot.turns.last {
+                        rows(of: newest, tailRow: tailRow)
                     }
                     if snapshot.turns.isEmpty, snapshot.openingContext != nil {
                         // The context already fills the screen, so only a
@@ -115,6 +128,21 @@ private struct ChatTranscriptContent: View {
                         }
                 }
             }
+            // The newest row drew a later snapshot of itself, or anything
+            // else that changed its height. A reply's text is drawn after its
+            // snapshot arrives, sometimes several snapshots later, so this,
+            // not the snapshot, is when a follower is kept at the tail.
+            //
+            // Shrinking counts too. A correction, or a host's cap that keeps
+            // only a reply's start and end, can make the row much shorter
+            // while the reader is at the bottom. The lazy stack then has no
+            // rows under the new offset and the transcript draws nothing
+            // until a touch (coo:1503: Latch and Overlord on phone, keyboard
+            // up). Scrolling to the tail again lays the rows out.
+            .onPreferenceChange(ChatTailRowHeightKey.self) { measured in
+                guard let measured else { return }
+                if tail.resized(measured) { keepTailInView(proxy) }
+            }
             .onPreferenceChange(ChatTailPositionKey.self) { bottom in
                 guard let bottom, viewportHeight > 0 else { return }
                 follow.viewportMoved(
@@ -157,10 +185,6 @@ private struct ChatTranscriptContent: View {
                 guard id != nil else { return }
                 apply(follow.itemsAppended(tailIsRendered: !paging.hasNewer, reduceMotion: reduceMotion), proxy)
             }
-            // A streamed reply grows under the identifier it already has.
-            .onChange(of: snapshot.turns.last?.entries.last) { old, new in
-                if old?.id == new?.id { keepTailInView(proxy) }
-            }
         }
     }
 
@@ -172,7 +196,40 @@ private struct ChatTranscriptContent: View {
         apply(.scrollToTail(animated: !reduceMotion), proxy)
     }
 
-    private var tailRow: String? { paging.tailID.flatMap(snapshot.rowID(containing:)) }
+    private var tailRow: String? {
+        guard let tailID = paging.tailID else { return nil }
+        // A text delta usually belongs to the last row itself. Use that
+        // identity directly and resolve through the snapshot for nested items.
+        if snapshot.turns.last?.entries.last?.id == tailID { return tailID }
+        return snapshot.rowID(containing: tailID)
+    }
+
+    /// Anything above the newest turn.
+    private var hasHistory: Bool {
+        snapshot.openingContext != nil || paging.earlier != .none || snapshot.turns.count > 1
+    }
+
+    @ViewBuilder
+    private func rows(of turn: ChatTurn, tailRow: String?) -> some View {
+        if let prompt = turn.prompt {
+            // Equatable rows let a tail update re-render only the row whose
+            // content changed.
+            ChatMessageRow(message: prompt)
+                .equatable()
+                .id(prompt.id)
+                .modifier(ChatTailRowMeasure(id: prompt.id, isTail: prompt.id == tailRow))
+        }
+        ForEach(turn.entries) { entry in
+            ChatEntryRow(
+                entry: entry, inspection: inspection,
+                paged: paging.earlier != .none || paging.hasNewer,
+                onInspect: { follow.inspectActivity() }
+            )
+                .equatable()
+                .id(entry.id)
+                .modifier(ChatTailRowMeasure(id: entry.id, isTail: entry.id == tailRow))
+        }
+    }
 
     @ViewBuilder
     private var earlierControl: some View {
@@ -210,6 +267,57 @@ private struct ChatTranscriptContent: View {
     }
 }
 
+/// The newest row's height, measured on that row alone, so history placed
+/// above it is not mistaken for growth.
+private struct ChatTailRowHeightKey: PreferenceKey {
+    static var defaultValue: ChatTailRowSize.Measured? { nil }
+
+    static func reduce(value: inout ChatTailRowSize.Measured?, nextValue: () -> ChatTailRowSize.Measured?) {
+        value = nextValue() ?? value
+    }
+}
+
+private struct ChatTailRowMeasure: ViewModifier {
+    let id: String
+    let isTail: Bool
+
+    func body(content: Content) -> some View {
+        if isTail {
+            content.background {
+                GeometryReader { geometry in
+                    Color.clear.preference(
+                        key: ChatTailRowHeightKey.self,
+                        value: ChatTailRowSize.Measured(id: id, height: geometry.size.height)
+                    )
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// The last height seen for the newest row. Not observed: it decides
+/// whether to scroll, and drawing never depends on it.
+@MainActor
+final class ChatTailRowSize {
+    struct Measured: Equatable {
+        let id: String
+        let height: CGFloat
+    }
+
+    private var last: Measured?
+
+    /// Records `measured`; true when the same row is taller or shorter than
+    /// last time, by more than rounding. A new newest row starts from the
+    /// height it was first measured at: its arrival is followed elsewhere.
+    func resized(_ measured: Measured) -> Bool {
+        defer { last = measured }
+        guard let last, last.id == measured.id else { return false }
+        return abs(measured.height - last.height) > 0.5
+    }
+}
+
 private struct ChatTailPositionKey: PreferenceKey {
     static var defaultValue: CGFloat? { nil }
 
@@ -221,15 +329,26 @@ private struct ChatTailPositionKey: PreferenceKey {
 /// One entry in a turn.
 struct ChatEntryRow: View, Equatable {
     let entry: ChatEntry
+    let inspection: ChatActivityInspection
+    let paged: Bool
+    let onInspect: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.entry == rhs.entry else { return false }
+        switch lhs.entry {
+        case .activity, .event: return lhs.inspection === rhs.inspection && lhs.paged == rhs.paged
+        default: return true
+        }
+    }
 
     var body: some View {
         switch entry {
         case .message(let message):
             ChatMessageRow(message: message)
         case .activity(let group):
-            ChatActivityDisclosure(group: group)
+            ChatActivityDisclosure(group: group, inspection: inspection, paged: paged, onInspect: onInspect)
         case .event(let event):
-            ChatAgentEventRow(event: event)
+            ChatAgentEventRow(event: event, inspection: inspection, paged: paged, onInspect: onInspect)
         case .request(let request):
             ChatRequestCard(request: request)
         case .placeholder(let placeholder):

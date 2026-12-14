@@ -5,7 +5,8 @@ import SwiftUI
 ///
 /// One glass shell in two rows: the text field on top, growing upward as it
 /// fills, and a footer row of buttons below it,
-/// `[+] … [mic] [steer] [send/queue] [stop]`. Staged files sit inside the
+/// `[+] … [mic] [steer] [send/queue] [stop]`, wrapping to a second line where
+/// they do not fit. Staged files sit inside the
 /// shell above the field; command suggestions and the quiet notices sit above
 /// the shell. Which buttons show is `ChatComposerLayout`'s decision.
 ///
@@ -157,6 +158,7 @@ public struct ChatComposer: View {
                     .chatFont(.caption)
                     .foregroundStyle(.secondary)
             }
+            timing
             // Dictation is local, so its lines are about this device: a
             // failure (a tap on the mic retries), or how the last one was done.
             if let notice = recordingNotice {
@@ -166,6 +168,32 @@ public struct ChatComposer: View {
             }
         }
         .padding(.horizontal, ChatComposerMetrics.contentInset + Self.fieldTextInset)
+    }
+
+    /// When a tap would take effect, and why a drawn button is off.
+    private var timing: some View {
+        let layout = layout
+        let said = [
+            state.sendNotice?.title,
+            layout.quoteNotice?.message,
+            layout.blocksSlashCommand ? state.useCommands.disabledReason : nil,
+        ].compactMap { $0 }
+        return Group {
+            if let hint = layout.timingHint {
+                Text(hint)
+                    .accessibilityIdentifier("conversation.composer.timingHint")
+            }
+            ForEach(layout.explanations(alreadySaid: said), id: \.self) { line in
+                Text(line)
+                    .accessibilityIdentifier("conversation.composer.reason")
+            }
+        }
+        .chatFont(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        // Short enough to leave the buttons on screen; VoiceOver also hears
+        // each reason from its button.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var recordingNotice: ChatNotice? {
@@ -273,9 +301,8 @@ public struct ChatComposer: View {
             level: recordingLevel ?? { state.recording.level },
             stopRecording: { onIntent(.recording(.finish)) }
         ) {
-            HStack(spacing: 0) {
-                if offersMenu { moreMenu }
-                Spacer(minLength: 0)
+            ChatComposerFooterRow {
+                if offersMenu { moreMenu.layoutValue(key: ChatFooterLeading.self, value: true) }
                 if layout.showsMic {
                     ChatMicButton(
                         phase: state.recording.phase,
@@ -286,8 +313,8 @@ public struct ChatComposer: View {
                     )
                     .chatMicAnchor()
                 }
-                if layout.canSteer, let turnID = turn.turnID {
-                    steerButton(turnID)
+                if layout.steer.isOffered {
+                    steerButton(layout)
                 }
                 if layout.showsSend {
                     sendButton(layout)
@@ -296,7 +323,6 @@ public struct ChatComposer: View {
                     stopButton
                 }
             }
-            .frame(minHeight: ChatComposerMetrics.hitTarget)
         }
         .padding(-ChatComposerMetrics.hitSlop)
     }
@@ -359,48 +385,45 @@ public struct ChatComposer: View {
 
     // MARK: - Submitting
 
-    private func steerButton(_ turnID: String) -> some View {
-        Button { onIntent(.steer(message, turnID: turnID)) } label: {
-            Text("Steer")
-                .chatFont(.subheadline, .semibold)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .padding(.horizontal, 12)
-                .frame(minHeight: ChatComposerMetrics.hitTarget)
-                .contentShape(Rectangle())
+    private func steerButton(_ layout: ChatComposerLayout) -> some View {
+        Button {
+            if let intent = layout.steerIntent(for: message) { onIntent(intent) }
+        } label: {
+            Text("Steer").chatFont(.subheadline, .semibold)
         }
-        // Stops growing where the buttons around it do.
-        .dynamicTypeSize(...FloatingControlMetrics.largestTypeSize)
-        .buttonStyle(.plain)
-        .foregroundStyle(colors.accent)
-        .accessibilityHint("Sends this message into the current turn.")
+        .buttonStyle(ChatComposerFooterButtonStyle(labelled: true))
+        .tint(colors.accent)
+        .disabled(!layout.canSteer)
+        .accessibilityHint(layout.steer.disabledReason ?? "Sends this message into the current turn.")
         .accessibilityIdentifier("conversation.composer.steer")
     }
 
+    /// Reads as an arrow when it sends now, and says Queue when it waits.
     private func sendButton(_ layout: ChatComposerLayout) -> some View {
         Button {
-            onIntent(layout.queues ? .queue(message) : .send(message))
+            if let intent = layout.submitIntent(for: message) { onIntent(intent) }
         } label: {
             if state.isSubmitting {
                 ProgressView()
+            } else if layout.primaryAction.queues {
+                Text("Queue").chatFont(.subheadline, .semibold)
             } else {
                 Image(systemName: layout.sendSymbol)
             }
         }
         // Accent-filled only when a send would go through; otherwise the
         // subtle fill with a quiet glyph.
-        .buttonStyle(ChatComposerFooterButtonStyle(prominent: layout.canSubmit))
+        .buttonStyle(ChatComposerFooterButtonStyle(
+            prominent: layout.canSubmit, labelled: layout.primaryAction.queues
+        ))
         .disabled(!layout.canSubmit)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: layout.canSubmit)
         .accessibilityLabel(layout.sendAccessibilityLabel(isUploading: state.isSubmitting))
         .accessibilityHint(
-            state.sendNotice?.title ?? layout.quoteNotice?.message ?? submitControl.disabledReason ?? ""
+            layout.submitBlockedReason ?? state.sendNotice?.title ?? layout.quoteNotice?.message
+                ?? layout.timingHint ?? ""
         )
         .accessibilityIdentifier("conversation.composer.send")
-    }
-
-    private var submitControl: ChatControl {
-        state.attachments.items.isEmpty ? state.submit.message : state.submit.files
     }
 
     private var stopButton: some View {

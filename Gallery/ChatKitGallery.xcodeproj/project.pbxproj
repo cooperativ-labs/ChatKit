@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		C40000000000000000000030 /* ChatCore in Frameworks */ = {isa = PBXBuildFile; productRef = C40000000000000000000040 /* ChatCore */; };
 		C40000000000000000000031 /* ChatUI in Frameworks */ = {isa = PBXBuildFile; productRef = C40000000000000000000041 /* ChatUI */; };
+		C40000000000000000000032 /* ChatReplay in Frameworks */ = {isa = PBXBuildFile; productRef = C40000000000000000000043 /* ChatReplay */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -38,6 +39,7 @@
 			files = (
 				C40000000000000000000030 /* ChatCore in Frameworks */,
 				C40000000000000000000031 /* ChatUI in Frameworks */,
+				C40000000000000000000032 /* ChatReplay in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -83,6 +85,7 @@
 			packageProductDependencies = (
 				C40000000000000000000040 /* ChatCore */,
 				C40000000000000000000041 /* ChatUI */,
+				C40000000000000000000043 /* ChatReplay */,
 			);
 			productName = ChatKitGallery;
 			productReference = C40000000000000000000003 /* ChatKitGallery.app */;
@@ -297,6 +300,10 @@
 		C40000000000000000000041 /* ChatUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ChatUI;
+		};
+		C40000000000000000000043 /* ChatReplay */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ChatReplay;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

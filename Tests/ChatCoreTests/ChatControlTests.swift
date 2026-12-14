@@ -75,6 +75,17 @@ final class ChatControlTests: XCTestCase {
                                 XCTAssertTrue(steer.isEnabled && turnID != nil && layout.canSubmit && layout.queues, what())
                                 XCTAssertEqual(count, 0, what())
                             }
+                            XCTAssertEqual(layout.primaryAction.queues, mode.queues, "the button keeps its meaning while off: " + what())
+                            XCTAssertEqual(layout.submitIntent(for: ChatOutgoingMessage(text: draft)) != nil, layout.canSubmit, what())
+                            if layout.canSubmit { XCTAssertNil(layout.submitBlockedReason, what()) }
+                            if layout.steer.isOffered {
+                                XCTAssertTrue(steer.isOffered && turnID != nil && mode.queues && count == 0 && !isBlank, what())
+                            }
+                            if let held = steer.disabledReason, layout.steer.isOffered {
+                                XCTAssertEqual(layout.steer, .disabled(reason: held), "a held Steer stays drawn and says why: " + what())
+                            }
+                            XCTAssertEqual(layout.canSteer, layout.steerIntent(for: ChatOutgoingMessage(text: draft)) != nil, what())
+                            XCTAssertEqual(layout.stop, cancel, "Stop is the host's control alone: " + what())
                             XCTAssertEqual(layout.showsStop, cancel.isOffered, what())
                             XCTAssertTrue(layout.showsSend || layout.showsStop, "the main slot is never empty: " + what())
                             XCTAssertEqual(layout.showsMic, phase != .notOffered, what())

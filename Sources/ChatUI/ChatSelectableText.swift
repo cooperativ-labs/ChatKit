@@ -85,7 +85,7 @@ struct ChatSelectableText: View {
 #if canImport(UIKit)
 import UIKit
 
-private struct ChatTextView: UIViewRepresentable {
+struct ChatTextView: UIViewRepresentable {
     let lines: [ChatSelectableText.Line]
     let style: ChatSelectableText.Style
     let quotable: Bool
@@ -101,12 +101,18 @@ private struct ChatTextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var source: Source?
+        /// The text last given to the view, as built: what the next one is
+        /// compared with. The view's own storage may carry attributes the
+        /// system added.
+        var shown: NSAttributedString?
         /// Counts each new text. A menu offered before a change cannot
         /// quote what replaced it, however alike the two read.
         var revision = 0
         var quotable = false
         var target: ChatQuoteTarget?
         var sourceID: String?
+        /// Measures text that never wraps, kept equal to `shown`.
+        var measure: ChatTextMeasure?
 
         func textView(
             _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
@@ -178,7 +184,12 @@ private struct ChatTextView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        // Text that never wraps is code, which can run to thousands of lines
+        // and lines thousands of points wide. TextKit 2 keeps a view per line
+        // and revisits every one of them on each edit, so a growing fence
+        // costs more with every line. TextKit 1 draws in tiles, only where
+        // the text is on screen. Prose keeps TextKit 2.
+        let view = ProbedTextView(usingTextLayoutManager: style.wraps)
         view.delegate = context.coordinator
         view.isEditable = false
         view.isSelectable = true
@@ -199,29 +210,88 @@ private struct ChatTextView: UIViewRepresentable {
             fonts: context.environment.chatFonts,
             legibilityWeight: context.environment.legibilityWeight
         )
-        // Reassigning the text drops the reader's selection, so only do it
+        // Changing the text can drop the reader's selection, so only do it
         // when something it is made from changed.
         let coordinator = context.coordinator
         coordinator.quotable = quotable
         coordinator.target = context.environment.chatQuoteTarget
         coordinator.sourceID = context.environment.chatQuoteSourceID
-        if coordinator.source != source {
+        let changed = ChatRenderProbe.measure(.compare, size: view.textStorage.length, view: view) {
+            coordinator.source != source
+        }
+        if changed {
             coordinator.source = source
+            // A menu offered before any change quotes nothing, however alike
+            // the two texts read: the reader selects again.
             coordinator.revision += 1
-            view.attributedText = Self.attributed(source)
-            // The system may keep a selection's range over the new text and
-            // offer its menu again. What was selected is gone, so the reader
-            // selects again rather than quoting what replaced it.
-            if quotable, view.selectedRange.length > 0 {
-                view.selectedTextRange = nil
+            let text = ChatRenderProbe.measure(.attributed, size: view.textStorage.length, view: view) {
+                Self.attributed(source)
             }
+            let unchanged = ChatRenderProbe.measure(.assign, size: text.length, view: view) {
+                Self.show(text, in: view, replacing: coordinator.shown)
+            }
+            if !style.wraps {
+                let measure = coordinator.measure ?? ChatTextMeasure()
+                coordinator.measure = measure
+                // The measured text is the one shown before, so what the
+                // view kept, the measure keeps.
+                measure.show(text, unchanged: measure.text.length == coordinator.shown?.length ? unchanged : 0)
+                Self.matchTrailingLine(of: text, in: view)
+            } else {
+                coordinator.measure = nil
+            }
+            coordinator.shown = text
             // Links take the view's tint. Nil inherits the app's own.
             view.tintColor = source.colors.accent == .accentColor ? nil : UIColor(source.colors.accent)
         }
         view.textContainer.lineBreakMode = style.wraps ? .byWordWrapping : .byClipping
     }
 
+    /// Puts `text` in the view. Only what follows the part identical to the
+    /// text shown before is replaced, so a selection in that part stays as
+    /// it is: a list gaining an item or a fence gaining a line keeps what
+    /// the reader selected above. Typography, colors and legibility are part
+    /// of every attribute, so a change to any of them replaces it all.
+    ///
+    /// A selection reaching into what changed is cleared: the system would
+    /// otherwise keep its range over different characters.
+    ///
+    /// Returns the UTF-16 units at the start that were kept.
+    @discardableResult
+    static func show(_ text: NSAttributedString, in view: UITextView, replacing shown: NSAttributedString?) -> Int {
+        let plan = ChatTextEdit.plan(from: view.textStorage.length == shown?.length ? shown : nil, to: text)
+        let selection = view.selectedRange
+        let storage = view.textStorage
+        if plan.unchanged > 0 {
+            let tail = NSRange(location: plan.unchanged, length: storage.length - plan.unchanged)
+            if tail.length > 0 || text.length > plan.unchanged {
+                storage.beginEditing()
+                storage.replaceCharacters(
+                    in: tail,
+                    with: text.attributedSubstring(from: NSRange(location: plan.unchanged, length: text.length - plan.unchanged))
+                )
+                storage.endEditing()
+            }
+        } else {
+            view.attributedText = text
+        }
+        if selection.length > 0, !plan.keeps(selection) {
+            view.selectedTextRange = nil
+        }
+        return plan.unchanged
+    }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        ChatRenderProbe.measure(.sizing, size: uiView.textStorage.length, view: uiView) {
+            if !style.wraps, let measure = context.coordinator.measure {
+                // The width proposed does not matter: the text never wraps.
+                return Self.unwrappedSize(measure.size, available: .greatestFiniteMagnitude)
+            }
+            return size(proposal, uiView)
+        }
+    }
+
+    private func size(_ proposal: ProposedViewSize, _ uiView: UITextView) -> CGSize {
         let available = style.wraps ? (proposal.width ?? .greatestFiniteMagnitude) : .greatestFiniteMagnitude
         // `UITextView.sizeThatFits` answers with the width it was offered, so
         // the used width comes from the text and the height from the view.
@@ -235,18 +305,46 @@ private struct ChatTextView: UIViewRepresentable {
         return CGSize(width: width, height: ceil(height))
     }
 
-    private static func attributed(_ source: Source) -> NSAttributedString {
+    /// The size of text that never wraps, from its measured used size: one
+    /// point wider than its widest line, as the view draws a line exactly
+    /// as wide clipped, and the view's height rounded up to the point.
+    static func unwrappedSize(_ used: CGSize, available: CGFloat) -> CGSize {
+        CGSize(width: min(available, ceil(used.width) + 1), height: ceil(used.height))
+    }
+
+    /// Lays out the empty line after a final line break in the text's own
+    /// last style, as `ChatTextMeasure` does. Left alone, TextKit 1 sizes it
+    /// with the view's default font, so an open fence would end a little
+    /// shorter or taller than measured.
+    static func matchTrailingLine(of text: NSAttributedString, in view: UITextView) {
+        guard text.length > 0 else { return }
+        let attributes = text.attributes(at: text.length - 1, effectiveRange: nil)
+        if !(view.typingAttributes as NSDictionary).isEqual(to: attributes) {
+            view.typingAttributes = attributes
+        }
+    }
+
+    /// A plain `UITextView` whose own layout pass the render probe can time.
+    private final class ProbedTextView: UITextView {
+        override func layoutSubviews() {
+            ChatRenderProbe.measure(.textLayout, size: textStorage.length, view: self) {
+                super.layoutSubviews()
+            }
+        }
+    }
+
+    static func attributed(_ source: Source) -> NSAttributedString {
         let fonts = source.fonts
         let style = source.style
         let newlineFont = fonts.platformFont(style.font)
         let markerAttributes: [NSAttributedString.Key: Any] = [
             .font: fonts.markerFont(style.font.style),
-            .foregroundColor: source.colors.secondaryText.map { UIColor($0) } ?? .secondaryLabel,
+            .foregroundColor: source.colors.secondaryText.map(platformColor) ?? .secondaryLabel,
         ]
         let color: UIColor = switch style.tone {
-        case .primary: source.colors.text.map { UIColor($0) } ?? .label
-        case .secondary: source.colors.secondaryText.map { UIColor($0) } ?? .secondaryLabel
-        case .failure: UIColor(source.colors.failure)
+        case .primary: source.colors.text.map(platformColor) ?? .label
+        case .secondary: source.colors.secondaryText.map(platformColor) ?? .secondaryLabel
+        case .failure: platformColor(source.colors.failure)
         }
 
         let result = NSMutableAttributedString()
@@ -266,14 +364,31 @@ private struct ChatTextView: UIViewRepresentable {
                 paragraph.tabStops = [NSTextTab(textAlignment: .natural, location: column)]
                 result.append(NSAttributedString(string: marker + "\t", attributes: markerAttributes))
             }
+            // The space between lines leads the later one, so a line that
+            // gains a successor keeps every attribute it had.
+            if index > 0 {
+                paragraph.paragraphSpacingBefore = 4
+            }
             result.append(inline(line.text, fonts: fonts, spec: style.font, color: color))
             if index < source.lines.count - 1 {
-                paragraph.paragraphSpacing = 4
                 result.append(NSAttributedString(string: "\n", attributes: [.font: newlineFont]))
             }
             result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: start, length: result.length - start))
         }
         return result
+    }
+
+    /// One `UIColor` per SwiftUI color, so text built twice from the same
+    /// colors compares equal attribute for attribute: converting again may
+    /// give a color object that is not.
+    private static var platformColors: [Color: UIColor] = [:]
+
+    static func platformColor(_ color: Color) -> UIColor {
+        if let known = platformColors[color] { return known }
+        let made = UIColor(color)
+        if platformColors.count > 64 { platformColors.removeAll() }
+        platformColors[color] = made
+        return made
     }
 
     /// Carries the inline Markdown a `Text` would draw: emphasis, code,

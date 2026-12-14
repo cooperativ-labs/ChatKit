@@ -78,6 +78,70 @@ struct ChatComposerGlassGroup<Content: View>: View {
     }
 }
 
+/// Marks the footer's leading button; the others sit at the trailing edge.
+struct ChatFooterLeading: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// The footer's buttons on one line, or wrapped onto more when they do not
+/// fit, so none shrinks below its hit target. Every button stays the same
+/// view either way: a finger holding the mic is not interrupted.
+struct ChatComposerFooterRow: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? subviews.reduce(0) { $0 + $1.sizeThatFits(.unspecified).width }
+        let height = lines(subviews, width: width).reduce(0) { $0 + height($1, subviews) }
+        return CGSize(width: width, height: max(height, ChatComposerMetrics.hitTarget))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for line in lines(subviews, width: bounds.width) {
+            let lineHeight = height(line, subviews)
+            var x = bounds.maxX
+            for index in line.reversed() where !subviews[index][ChatFooterLeading.self] {
+                let size = size(subviews[index], in: bounds.width)
+                x -= size.width
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y + (lineHeight - size.height) / 2), proposal: ProposedViewSize(size)
+                )
+            }
+            for index in line where subviews[index][ChatFooterLeading.self] {
+                let size = size(subviews[index], in: bounds.width)
+                subviews[index].place(
+                    at: CGPoint(x: bounds.minX, y: y + (lineHeight - size.height) / 2),
+                    proposal: ProposedViewSize(size)
+                )
+            }
+            y += lineHeight
+        }
+    }
+
+    private func size(_ subview: LayoutSubview, in width: CGFloat) -> CGSize {
+        let ideal = subview.sizeThatFits(.unspecified)
+        return ideal.width <= width ? ideal : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    }
+
+    /// Subview indices by line, in order, as many to a line as fit.
+    private func lines(_ subviews: Subviews, width: CGFloat) -> [[Int]] {
+        var lines: [[Int]] = [[]]
+        var used: CGFloat = 0
+        for index in subviews.indices {
+            let next = size(subviews[index], in: width).width
+            if used + next > width + 0.5, !lines[lines.count - 1].isEmpty {
+                lines.append([])
+                used = 0
+            }
+            lines[lines.count - 1].append(index)
+            used += next
+        }
+        return lines
+    }
+
+    private func height(_ line: [Int], _ subviews: Subviews) -> CGFloat {
+        line.map { subviews[$0].sizeThatFits(.unspecified).height }.max() ?? 0
+    }
+}
+
 /// A footer button: a 36pt circle with a subtle fill inside a 44pt hit
 /// target. `prominent` fills it with the accent instead, for the one primary
 /// action when it would go through.
@@ -86,9 +150,11 @@ struct ChatComposerGlassGroup<Content: View>: View {
 /// Works for menus too, with `.menuStyle(.button)`.
 struct ChatComposerFooterButtonStyle: ButtonStyle {
     var prominent = false
+    /// Holds a word rather than a glyph, so it widens into a capsule.
+    var labelled = false
 
     func makeBody(configuration: Configuration) -> some View {
-        ChatComposerFooterCircle(prominent: prominent, isPressed: configuration.isPressed) {
+        ChatComposerFooterCircle(prominent: prominent, isPressed: configuration.isPressed, labelled: labelled) {
             configuration.label
         }
     }
@@ -98,10 +164,11 @@ struct ChatComposerFooterButtonStyle: ButtonStyle {
 struct ChatComposerFooterCircle<Label: View>: View {
     var prominent = false
     var isPressed = false
+    var labelled = false
     @ViewBuilder var label: Label
 
     var body: some View {
-        ChatComposerFooterCircleSurface(prominent: prominent, isPressed: isPressed, label: label)
+        ChatComposerFooterCircleSurface(prominent: prominent, isPressed: isPressed, labelled: labelled, label: label)
             .dynamicTypeSize(...FloatingControlMetrics.largestTypeSize)
     }
 }
@@ -109,6 +176,7 @@ struct ChatComposerFooterCircle<Label: View>: View {
 private struct ChatComposerFooterCircleSurface<Label: View>: View {
     let prominent: Bool
     let isPressed: Bool
+    let labelled: Bool
     let label: Label
 
     @Environment(\.chatColors) private var colors
@@ -122,12 +190,21 @@ private struct ChatComposerFooterCircleSurface<Label: View>: View {
     var body: some View {
         label
             .font(.body.weight(.semibold))
-            .foregroundStyle(prominent ? AnyShapeStyle(colors.onAccent) : AnyShapeStyle(isEnabled ? .primary : .secondary))
-            .frame(width: side, height: side)
-            .background(fill, in: Circle())
+            .lineLimit(1)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, labelled ? 12 : 0)
+            .frame(minWidth: side, maxWidth: labelled ? nil : side, minHeight: side, maxHeight: side)
+            .background(fill, in: Capsule())
             .opacity(isPressed ? 0.6 : 1)
-            .frame(width: target, height: target)
+            .frame(minWidth: target, minHeight: target)
             .contentShape(Rectangle())
+    }
+
+    private var foreground: AnyShapeStyle {
+        if prominent { return AnyShapeStyle(colors.onAccent) }
+        guard isEnabled else { return AnyShapeStyle(.secondary) }
+        // A worded button that is not the filled one is an alternative action.
+        return labelled ? AnyShapeStyle(colors.accent) : AnyShapeStyle(.primary)
     }
 
     private var fill: Color {

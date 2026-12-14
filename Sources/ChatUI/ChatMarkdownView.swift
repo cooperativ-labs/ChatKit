@@ -12,35 +12,82 @@ import SwiftUI
 ///
 /// Nothing here loads a resource: image references are dropped, raw HTML is
 /// already literal text, and links open only when tapped.
+///
+/// Each block keeps its view across snapshots of a growing or corrected
+/// message (`ChatMarkdownIdentity`), so a block whose content did not change
+/// is not redrawn, and a reader's selection in it stays where it is.
+///
+/// A message's first content is drawn in the update that brings it. Later
+/// snapshots are parsed off the main actor and drawn at most every 33 ms,
+/// always ending on the newest (`ChatMarkdownFeed`), so a burst of
+/// snapshots costs a few layout passes instead of one each.
 struct ChatMarkdownView: View, Equatable {
     let text: String
     var style: ChatTextStyle = .body
 
+    @State private var feed = ChatMarkdownFeed()
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.style == rhs.style && lhs.text.utf8.count == rhs.text.utf8.count && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+    }
+
     var body: some View {
-        let blocks = ChatMarkdown.blocks(from: text)
+        let feed = feed
+        ChatMarkdownBlocks(
+            entries: feed.entries(for: text),
+            version: feed.version,
+            style: style,
+            inline: feed.identity.inline
+        )
+        .equatable()
+        // No cancelling on disappear: a lazy row scrolled away keeps its
+        // state and must still end on its newest snapshot. When the row or
+        // its conversation goes, the feed goes with it, and work still in
+        // flight finds nothing to update.
+    }
+}
+
+/// The blocks a message shows. Drawn again only when the feed commits.
+private struct ChatMarkdownBlocks: View, Equatable {
+    let entries: [ChatMarkdownIdentity.Entry]
+    let version: Int
+    let style: ChatTextStyle
+    let inline: (String) -> AttributedString
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.version == rhs.version && lhs.style == rhs.style && lhs.entries.count == rhs.entries.count
+            && zip(lhs.entries, rhs.entries).allSatisfy { $0.id == $1.id }
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                ChatMarkdownBlock(block: block, style: style)
+            ForEach(entries) { entry in
+                ChatMarkdownBlock(block: entry.block, style: style, inline: inline)
+                    .equatable()
             }
         }
         .textSelection(.enabled)
     }
 }
 
-private struct ChatMarkdownBlock: View {
+private struct ChatMarkdownBlock: View, Equatable {
     let block: ChatMarkdown.Block
     let style: ChatTextStyle
+    /// The row's inline cache. Results depend on the text alone, never on
+    /// fonts or colors, which are applied below and follow the environment.
+    let inline: (String) -> AttributedString
 
-    @Environment(\.chatTypography) private var typography
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.style == rhs.style && ChatMarkdownIdentity.identical(lhs.block, rhs.block)
+    }
 
     var body: some View {
         switch block {
         case .paragraph(let text):
-            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style)), quotable: true)
+            ChatSelectableText(inline(text), style: .init(font: .init(style: style)), quotable: true)
         case .heading(let level, let text):
             ChatSelectableText(
-                ChatMarkdown.inline(text),
+                inline(text),
                 style: .init(font: level <= 2
                     ? .init(style: .title3, weight: .semibold, role: .heading)
                     : .init(style: .headline, role: .heading)),
@@ -54,32 +101,15 @@ private struct ChatMarkdownBlock: View {
             // across items.
             ChatSelectableText(
                 lines: items.map {
-                    ChatSelectableText.Line(marker: $0.marker, depth: $0.depth, text: ChatMarkdown.inline($0.text))
+                    ChatSelectableText.Line(marker: $0.marker, depth: $0.depth, text: inline($0.text))
                 },
                 style: .init(font: .init(style: style)),
                 quotable: true
             )
         case .table(let header, let rows):
-            ScrollView(.horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
-                    GridRow {
-                        ForEach(Array(header.enumerated()), id: \.offset) { _, text in
-                            cell(text, .semibold)
-                        }
-                    }
-                    Divider()
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, text in
-                                cell(text)
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+            ChatMarkdownTable(header: header, rows: rows, inline: inline)
         case .quote(let text):
-            ChatSelectableText(ChatMarkdown.inline(text), style: .init(font: .init(style: style), tone: .secondary), quotable: true)
+            ChatSelectableText(inline(text), style: .init(font: .init(style: style), tone: .secondary), quotable: true)
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     Rectangle().fill(.quaternary).frame(width: 3)
@@ -88,10 +118,74 @@ private struct ChatMarkdownBlock: View {
             Divider()
         }
     }
+}
 
-    private func cell(_ text: String, _ weight: ChatTypography.Weight? = nil) -> some View {
+/// A table that scrolls sideways.
+private struct ChatMarkdownTable: View {
+    let header: [String]
+    let rows: [[String]]
+    let inline: (String) -> AttributedString
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            ChatTableContent(header: header, rows: rows, inline: inline)
+                .padding(.vertical, 2)
+        }
+    }
+}
+
+/// A table's cells, its header set apart by a divider. Laid out by
+/// `ChatTableLayout`, so a table still arriving measures only its new cells,
+/// and each cell is an equatable view, so a cell that did not change is not
+/// built again.
+struct ChatTableContent: View {
+    let header: [String]
+    let rows: [[String]]
+    let inline: (String) -> AttributedString
+
+    @Environment(\.chatTypography) private var typography
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
         let fonts = ChatFonts(typography: typography, dynamicTypeSize: dynamicTypeSize)
-        return Text(fonts.inline(ChatMarkdown.inline(text), ChatFontSpec(style: .callout, weight: weight)))
+        ChatTableLayout(context: .init(fonts: fonts, legibilityWeight: legibilityWeight, displayScale: displayScale)) {
+            ForEach(Array(header.enumerated()), id: \.offset) { column, text in
+                ChatTableCell(text: text, weight: .semibold, fonts: fonts, inline: inline)
+                    .equatable()
+                    .layoutValue(key: ChatTableLayout.Key.self, value: .cell(.init(row: 0, column: column, text: text, header: true)))
+            }
+            Divider()
+                .layoutValue(key: ChatTableLayout.Key.self, value: .divider)
+            ForEach(Array(rows.enumerated()), id: \.offset) { row, cells in
+                ForEach(Array(cells.enumerated()), id: \.offset) { column, text in
+                    ChatTableCell(text: text, weight: nil, fonts: fonts, inline: inline)
+                        .equatable()
+                        .layoutValue(key: ChatTableLayout.Key.self, value: .cell(.init(row: row + 1, column: column, text: text, header: false)))
+                }
+            }
+        }
+    }
+}
+
+/// One table cell. Equal when its text, weight and fonts are.
+struct ChatTableCell: View, Equatable {
+    let text: String
+    let weight: ChatTypography.Weight?
+    let fonts: ChatFonts
+    let inline: (String) -> AttributedString
+
+    /// Cells built since launch, for tests.
+    static var bodies = 0
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.weight == rhs.weight && lhs.fonts == rhs.fonts && lhs.text == rhs.text
+    }
+
+    var body: some View {
+        let _ = Self.bodies += 1
+        Text(fonts.inline(inline(text), ChatFontSpec(style: .callout, weight: weight)))
             .chatFont(.callout, weight)
     }
 }
@@ -102,7 +196,15 @@ struct ChatCodeBlock: View {
     let language: String?
     let code: String
 
-    @State private var copied = false
+    /// Exactly what Copy put on the pasteboard, for a moment. The block says
+    /// "Copied" only while it still shows that code: once a growing or
+    /// corrected fence changes, the feedback would describe other code.
+    @State private var copiedCode: String?
+
+    private var copied: Bool {
+        guard let copiedCode else { return false }
+        return copiedCode.utf8.count == code.utf8.count && copiedCode.utf8.elementsEqual(code.utf8)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -114,11 +216,13 @@ struct ChatCodeBlock: View {
                 }
                 Spacer(minLength: 0)
                 Button {
-                    ChatPasteboard.copy(code)
-                    copied = true
+                    let copying = code
+                    ChatPasteboard.copy(copying)
+                    ChatRenderProbe.copied?(copying)
+                    copiedCode = copying
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
+                        if copiedCode.map({ $0.utf8.elementsEqual(copying.utf8) }) == true { copiedCode = nil }
                     }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")

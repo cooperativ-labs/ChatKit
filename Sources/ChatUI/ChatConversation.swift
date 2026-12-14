@@ -33,7 +33,15 @@ public struct ChatConversation: View {
     /// conversation, when enough is known.
     @State private var consideredFocus = false
     @State private var quoteRouter = ChatQuoteRouter()
+    /// Whether the waiting messages are folded away. It belongs to this
+    /// conversation and starts over once nothing waits.
+    @State private var queueCollapsed = false
+    /// The room the conversation has, which the keyboard shrinks.
+    @State private var height: CGFloat = 0
+    /// An Edit waiting for the person to agree to add to their draft.
+    @State private var pendingEdit: PendingEdit?
     @Environment(\.chatColors) private var colors
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// - Parameters:
     ///   - draft: The host app's text for the next message. The host app
@@ -104,6 +112,10 @@ public struct ChatConversation: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 inputSurface
             }
+            // The space offered, not what the content would like: anything
+            // that does not fit spills off the top, never under the keyboard.
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             .chatControlFont(.body)
             .onAppear(perform: considerFocus)
             .onChange(of: snapshot.phase) { _, _ in considerFocus() }
@@ -112,7 +124,31 @@ public struct ChatConversation: View {
                 answers = ChatAnswerDrafts()
                 composerFocused = false
                 consideredFocus = false
+                queueCollapsed = false
+                pendingEdit = nil
                 considerFocus()
+            }
+            .onChange(of: snapshot.waiting.isEmpty) { _, empty in
+                if empty { queueCollapsed = false }
+            }
+            // An agreement asked for a message that has since left, or can no
+            // longer be edited, is withdrawn rather than acted on.
+            .onChange(of: pendingEdit.map(canEdit)) { _, allowed in
+                if allowed == false { pendingEdit = nil }
+            }
+            .onChange(of: QueueState(conversationID: snapshot.conversationID, summary: snapshot.waitingSummary)) { old, new in
+                guard old.conversationID == new.conversationID,
+                      let words = new.summary.announcement(after: old.summary) else { return }
+                AccessibilityNotification.Announcement(words).post()
+            }
+            .alert("Add to the end of your draft?", isPresented: confirmingEdit, presenting: pendingEdit) { edit in
+                Button("Add to draft") {
+                    guard canEdit(edit) else { return }
+                    onIntent(.editWaiting(messageID: edit.messageID))
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Sending it again puts it last.")
             }
             // The composer comes back without the keyboard it had before.
             .onChange(of: snapshot.pendingRequest != nil) { _, pending in
@@ -121,6 +157,54 @@ public struct ChatConversation: View {
             .onChange(of: isReadOnly) { _, readOnly in
                 if readOnly { quote?.wrappedValue = nil }
             }
+    }
+
+    private struct PendingEdit: Equatable {
+        let conversationID: String
+        let messageID: String
+    }
+
+    private struct QueueState: Equatable {
+        let conversationID: String
+        let summary: ChatWaitingSummary
+    }
+
+    /// The waiting messages with whatever the screen rules out turned off.
+    private var waitingRows: [ChatWaitingMessage] {
+        let composer: ChatComposerState? = if case .composer(let composer) = snapshot.footer { composer } else { nil }
+        let requestPending = if case .request = snapshot.footer { true } else { false }
+        let conflict = ChatWaitingMessage.editConflict(
+            composer: composer, hasQuote: scopedQuote?.wrappedValue != nil
+        )
+        return snapshot.waiting.map { $0.holding(requestPending: requestPending, editConflict: conflict) }
+    }
+
+    private func canEdit(_ edit: PendingEdit) -> Bool {
+        edit.conversationID == snapshot.conversationID
+            && waitingRows.contains { $0.id == edit.messageID && $0.edit.isEnabled }
+    }
+
+    private var confirmingEdit: Binding<Bool> {
+        Binding(get: { pendingEdit != nil }, set: { if !$0 { pendingEdit = nil } })
+    }
+
+    /// Adding to words already typed is asked about first; an empty draft
+    /// takes the message at once.
+    private func edit(_ messageID: String) {
+        if draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            onIntent(.editWaiting(messageID: messageID))
+        } else {
+            pendingEdit = PendingEdit(conversationID: snapshot.conversationID, messageID: messageID)
+        }
+    }
+
+    /// A share of the room there is, so the list gives way to the composer
+    /// when the keyboard is up: never less than one row's worth, and less
+    /// while a request's own choices need the room.
+    private var queueHeightLimit: CGFloat {
+        let share: CGFloat = snapshot.pendingRequest == nil ? 0.3 : 0.2
+        guard height > 0 else { return 240 }
+        return min(max(height * share, 96), 240)
     }
 
     private var isReadOnly: Bool {
@@ -205,9 +289,20 @@ public struct ChatConversation: View {
             if !snapshot.operations.isEmpty {
                 ChatOperationRows(operations: snapshot.operations, onIntent: onIntent)
             }
-            if !snapshot.waiting.isEmpty {
-                ChatWaitingRows(messages: snapshot.waiting, turnID: snapshot.turnControls.turnID, onIntent: onIntent)
-                    .chatColumn()
+            if !snapshot.waitingSummary.isEmpty {
+                ChatWaitingRows(
+                    messages: waitingRows,
+                    pendingSteers: snapshot.pendingSteers,
+                    turnID: snapshot.turnControls.turnID,
+                    isCollapsed: $queueCollapsed,
+                    heightLimit: queueHeightLimit,
+                    hasRoom: !(dynamicTypeSize.isAccessibilitySize && height > 0 && height < 520),
+                    makeRoom: { composerFocused = false },
+                    onEdit: edit,
+                    onIntent: onIntent
+                )
+                .id(snapshot.conversationID)
+                .chatColumn()
             }
             footer
         }

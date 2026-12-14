@@ -27,7 +27,15 @@ public struct ChatSnapshot: Equatable, Sendable {
     public var operations: [ChatOperation]
     /// Messages waiting for the agent, oldest first.
     public var waiting: [ChatWaitingMessage]
+    /// Drafts sent into the running turn and not yet confirmed. They are
+    /// shown apart from `waiting` and never counted with it.
+    public var pendingSteers: [ChatPendingSteer]
     public var input: ChatInput
+    /// The host's confirmed active request when its history row is outside
+    /// the rendered window. Supply the actual mapped request, with current
+    /// eligibility and answer attempt, and clear it on resolution or loss
+    /// of access. This value never creates a transcript row.
+    public var offWindowPendingRequest: ChatRequest? = nil
 
     public init(
         conversationID: String,
@@ -42,6 +50,7 @@ public struct ChatSnapshot: Equatable, Sendable {
         sessionFacts: String? = nil,
         operations: [ChatOperation] = [],
         waiting: [ChatWaitingMessage] = [],
+        pendingSteers: [ChatPendingSteer] = [],
         input: ChatInput
     ) {
         self.conversationID = conversationID
@@ -56,7 +65,13 @@ public struct ChatSnapshot: Equatable, Sendable {
         self.sessionFacts = sessionFacts
         self.operations = operations
         self.waiting = waiting
+        self.pendingSteers = pendingSteers
         self.input = input
+    }
+
+    /// The waiting messages and pending steers in a line.
+    public var waitingSummary: ChatWaitingSummary {
+        ChatWaitingSummary(waiting: waiting, pendingSteers: pendingSteers)
     }
 
     /// What to show once access to a conversation is lost: the reason, and
@@ -65,15 +80,18 @@ public struct ChatSnapshot: Equatable, Sendable {
         ChatSnapshot(conversationID: conversationID, phase: .unavailable, input: .readOnly(reason))
     }
 
-    /// The one request to answer, if any. It is the same value its row draws,
-    /// so the footer and the transcript agree on what an answer targets.
+    /// The one request to answer, if any. A rendered active row supplies the
+    /// footer when present. Otherwise the host can supply an off-window value.
     public var pendingRequest: ChatRequest? {
+        var fallback = offWindowPendingRequest
         for turn in turns.reversed() {
             for entry in turn.entries.reversed() {
-                if case .request(let request) = entry, request.isAwaitingAnswer { return request }
+                guard case .request(let request) = entry else { continue }
+                if request.isAwaitingAnswer { return request }
+                if request.requestID == fallback?.requestID { fallback = nil }
             }
         }
-        return nil
+        return fallback?.isAwaitingAnswer == true ? fallback : nil
     }
 
     /// What the bottom of the conversation offers. A pending request takes

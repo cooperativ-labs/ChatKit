@@ -12,21 +12,28 @@ import PackageDescription
 // frameworks only. Neither target may depend on Latch, Overlord, DictationKit
 // or any transport: the host app maps its own data into ChatCore values and
 // handles every intent the views emit.
+//
+// ChatReplay holds deterministic streaming workloads for measuring the
+// renderer. It is Foundation-only and depends on neither target, so a host
+// app can replay the same input through its own mapping.
 let package = Package(
     name: "ChatKit",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "ChatCore", targets: ["ChatCore"]),
         .library(name: "ChatUI", targets: ["ChatUI"]),
+        .library(name: "ChatReplay", targets: ["ChatReplay"]),
     ],
     targets: [
         .target(name: "ChatCore"),
         .target(name: "ChatUI", dependencies: ["ChatCore"]),
+        .target(name: "ChatReplay"),
         .testTarget(
             name: "ChatCoreTests",
             dependencies: ["ChatCore"],
             resources: [.copy("assistant-messages.json")]
         ),
-        .testTarget(name: "ChatUITests", dependencies: ["ChatUI"]),
+        .testTarget(name: "ChatUITests", dependencies: ["ChatUI", "ChatReplay"]),
+        .testTarget(name: "ChatReplayTests", dependencies: ["ChatReplay", "ChatCore"]),
     ]
 )

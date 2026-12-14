@@ -172,7 +172,7 @@ final class ChatMarkdownTests: XCTestCase {
         let text: String
     }
 
-    private static func corpusAssistantMessages() throws -> [(String, String)] {
+    static func corpusAssistantMessages() throws -> [(String, String)] {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "assistant-messages", withExtension: "json"))
         return try JSONDecoder().decode([CorpusMessage].self, from: Data(contentsOf: url)).map { ($0.name, $0.text) }
     }
@@ -193,5 +193,34 @@ final class ChatMarkdownTests: XCTestCase {
 
     private static func words(_ text: String) -> String {
         String(text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+}
+
+/// Each block knows the lines it was read from, without changing the blocks.
+final class ChatMarkdownSourceTests: XCTestCase {
+    func testSourcedBlocksAreTheBlocksWithTheirLines() {
+        let text = "Intro line\nstill intro\n\n## Heading\n\n```swift\nlet a = 1\n```\n\nA | B\n--- | ---\n1 | 2\n\n- one\n\n- two\n  more\n\n> quoted\n> again\n\n---\nLast"
+        let sourced = ChatMarkdown.sourcedBlocks(from: text)
+        XCTAssertEqual(sourced.map(\.block), ChatMarkdown.blocks(from: text))
+        XCTAssertEqual(sourced.map(\.lines), [0..<2, 3..<4, 5..<8, 9..<12, 13..<17, 18..<20, 21..<22, 22..<23])
+        let crlf = ChatMarkdown.sourcedBlocks(from: text.replacingOccurrences(of: "\n", with: "\r\n"))
+        XCTAssertEqual(crlf.map(\.lines), sourced.map(\.lines))
+    }
+
+    func testAnOpenFenceAndATrailingParagraphRunToTheEnd() {
+        XCTAssertEqual(ChatMarkdown.sourcedBlocks(from: "a\n\n```\ncode\nmore").map(\.lines), [0..<1, 2..<5])
+        XCTAssertEqual(ChatMarkdown.sourcedBlocks(from: "a\nb\nc").map(\.lines), [0..<3])
+        XCTAssertEqual(ChatMarkdown.sourcedBlocks(from: "").map(\.lines), [])
+    }
+
+    func testTheCapturedRepliesKeepTheirBlocks() throws {
+        for (_, text) in try ChatMarkdownTests.corpusAssistantMessages() {
+            let sourced = ChatMarkdown.sourcedBlocks(from: text)
+            XCTAssertEqual(sourced.map(\.block), ChatMarkdown.blocks(from: text))
+            for (earlier, later) in zip(sourced, sourced.dropFirst()) {
+                XCTAssertLessThanOrEqual(earlier.lines.upperBound, later.lines.lowerBound)
+                XCTAssertFalse(later.lines.isEmpty)
+            }
+        }
     }
 }

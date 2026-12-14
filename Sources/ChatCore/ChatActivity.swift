@@ -58,6 +58,98 @@ public struct ChatActivityGroup: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Display facts for one projected scope. A child agent's tools contribute
+/// once to its parent's tally, in the order provided by the host.
+package struct ChatActivityTally: Equatable {
+    package private(set) var running = 0
+    package private(set) var succeeded = 0
+    package private(set) var failed = 0
+    package private(set) var other = 0
+
+    package var total: Int { running + succeeded + failed + other }
+
+    package init(tools: [ChatTool]) {
+        for tool in tools { count(tool) }
+    }
+
+    package init(events: [ChatAgentEvent]) {
+        count(events)
+    }
+
+    private mutating func count(_ events: [ChatAgentEvent]) {
+        for event in events {
+            if case .tool(let tool) = event.content { count(tool) }
+            count(event.children)
+        }
+    }
+
+    /// Omit the separate failure count from the visual string when it is
+    /// rendered as its own button. The disclosure still speaks both counts.
+    package func labels(loaded: Bool, includesFailures: Bool = true) -> [String] {
+        guard total > 0 else { return [] }
+        var labels: [String] = []
+        if running > 0 || loaded {
+            labels.append("\(total)\(loaded ? " loaded" : "") \(total == 1 ? "operation" : "operations")")
+        }
+        if running > 0 { labels.append("\(running) running") }
+        if running == 0, succeeded > 0 { labels.append("\(succeeded) completed") }
+        if includesFailures, failed > 0 { labels.append("\(failed) failed") }
+        if other > 0 { labels.append("\(other) unknown") }
+        return labels
+    }
+
+    package struct Failure: Identifiable {
+        package let id: String
+        package let tool: ChatTool
+        package let agentPath: [String]
+    }
+
+    package static func failures(in events: [ChatAgentEvent]) -> [Failure] {
+        var failures: [Failure] = []
+        visit(events, path: []) { event, path in
+            if case .tool(let tool) = event.content, tool.status == .failed {
+                failures.append(Failure(id: event.id, tool: tool, agentPath: path))
+            }
+        }
+        return failures
+    }
+
+    private mutating func count(_ tool: ChatTool) {
+        switch tool.status {
+        case .running: running += 1
+        case .succeeded: succeeded += 1
+        case .failed: failed += 1
+        case .other: other += 1
+        }
+    }
+
+    private static func visit(
+        _ events: [ChatAgentEvent], path: [String],
+        _ body: (ChatAgentEvent, [String]) -> Void
+    ) {
+        for event in events {
+            body(event, path)
+            guard !event.children.isEmpty else { continue }
+            if case .subagent(let agent) = event.content {
+                visit(event.children, path: path + [agent.displayName], body)
+            } else {
+                visit(event.children, path: path, body)
+            }
+        }
+    }
+}
+
+package extension ChatToolStatus {
+    var displayLabel: String {
+        switch self {
+        case .running: "Running"
+        case .succeeded: "Completed"
+        case .failed: "Failed"
+        case .other(let value): value.isEmpty ? "Unknown" : value
+        }
+    }
+}
+
 /// How far along a step, subagent or other piece of agent work is.
 public struct ChatProgress: Equatable, Sendable {
     public enum State: Equatable, Sendable {
@@ -108,7 +200,9 @@ public struct ChatAgentEvent: Identifiable, Equatable, Sendable {
     }
 
     public func contains(_ itemID: String) -> Bool {
-        id == itemID || children.contains { $0.contains(itemID) }
+        if id == itemID { return true }
+        if case .tool(let tool) = content, tool.id == itemID { return true }
+        return children.contains { $0.contains(itemID) }
     }
 }
 
@@ -123,6 +217,8 @@ public struct ChatSubagent: Equatable, Sendable {
         self.progress = progress
         self.summary = summary
     }
+
+    package var displayName: String { name.isEmpty ? "Subagent" : name }
 }
 
 /// A plan or a task list.

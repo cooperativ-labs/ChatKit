@@ -87,6 +87,58 @@ final class ChatRequestTests: XCTestCase {
         XCTAssertEqual(snapshot([request("one")], input: .readOnly(reason)).footer, .readOnly(reason))
     }
 
+    func testOffWindowRequestUsesOneFooterAndKeepsItsHistoryPosition() {
+        let asked = request("one")
+        var chat = snapshot([asked])
+        XCTAssertNil(chat.offWindowPendingRequest, "existing hosts opt in")
+        chat.offWindowPendingRequest = asked
+        let originalTurns = chat.turns
+
+        chat.paging.hasNewer = true
+        chat.turns = snapshot([]).turns
+        XCTAssertEqual(chat.footer, .request(asked))
+        XCTAssertFalse(chat.shouldFocusOnOpen)
+        XCTAssertNil(chat.rowID(containing: asked.id))
+
+        chat.offWindowPendingRequest?.answer = ChatAnswerStatus(choice: "Allow once", outcome: .submitting)
+        XCTAssertFalse(chat.pendingRequest?.offersAnswers ?? true)
+        chat.offWindowPendingRequest?.answer = ChatAnswerStatus(choice: "Allow once", outcome: .refused("Try again"))
+        XCTAssertTrue(chat.pendingRequest?.offersAnswers ?? false)
+
+        chat.turns = originalTurns
+        XCTAssertEqual(chat.footer, .request(asked), "the rendered active row wins")
+        XCTAssertEqual(chat.rowID(containing: asked.id), asked.id)
+        XCTAssertEqual(chat.turns, originalTurns)
+    }
+
+    func testOffWindowRequestHonorsReplacementSettlementAndHostGates() {
+        let first = request("one")
+        var second = request("two")
+        var chat = snapshot([])
+        chat.offWindowPendingRequest = first
+        XCTAssertEqual(chat.pendingRequest?.requestID, first.requestID)
+
+        second.answering = .disabled(reason: "Reconnecting")
+        chat.offWindowPendingRequest = second
+        XCTAssertEqual(chat.footer, .request(second))
+        XCTAssertNil(chat.pendingRequest?.answer(choosing: second.options[0]))
+        let reason = ChatNotice(id: "read", kind: .readOnly, title: "View only")
+        chat.input = .readOnly(reason)
+        XCTAssertEqual(chat.footer, .readOnly(reason))
+
+        chat.input = .composer(composer)
+        var settled = second
+        settled.isAwaitingAnswer = false
+        chat.turns = snapshot([settled]).turns
+        XCTAssertEqual(chat.footer, .composer(composer), "a visible settlement supersedes a stale fallback")
+        chat.turns = []
+        chat.offWindowPendingRequest = settled
+        XCTAssertNil(chat.pendingRequest)
+        chat.offWindowPendingRequest = nil
+        XCTAssertEqual(chat.footer, .composer(composer))
+        XCTAssertNil(ChatSnapshot.accessLost(conversationID: chat.conversationID, reason: reason).offWindowPendingRequest)
+    }
+
     func testLosingAccessLeavesNothingThatWasSaid() {
         let reason = ChatNotice(id: "gone", kind: .readOnly, title: "Access was removed")
         let lost = ChatSnapshot.accessLost(conversationID: "c", reason: reason)

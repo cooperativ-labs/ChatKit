@@ -20,6 +20,7 @@ public struct ChatTailFollowState: Equatable, Sendable {
     public private(set) var isFollowing = true
     /// Items arrived while follow was released.
     public private(set) var hasUnseenItems = false
+    private var isInspectingActivity = false
 
     public init(threshold: Double = Self.defaultThreshold) {
         self.threshold = threshold
@@ -32,12 +33,20 @@ public struct ChatTailFollowState: Equatable, Sendable {
     /// programmatic scroll or a layout change never does. Returning within
     /// the threshold resumes following, however it got there.
     public mutating func viewportMoved(distanceFromBottom: Double, isUserDriven: Bool) {
+        guard !isInspectingActivity else { return }
         if distanceFromBottom <= threshold {
             isFollowing = true
             hasUnseenItems = false
         } else if isUserDriven {
             isFollowing = false
         }
+    }
+
+    /// Opening a disclosure changes the transcript's height. Hold its
+    /// viewport through that layout change and subsequent streaming.
+    package mutating func inspectActivity() {
+        isInspectingActivity = true
+        isFollowing = false
     }
 
     /// New items were published at the tail. `tailIsRendered` is false when
@@ -59,6 +68,7 @@ public struct ChatTailFollowState: Equatable, Sendable {
     }
 
     public mutating func jumpToLatest(reduceMotion: Bool = false) -> Action {
+        isInspectingActivity = false
         isFollowing = true
         hasUnseenItems = false
         return .scrollToTail(animated: !reduceMotion)

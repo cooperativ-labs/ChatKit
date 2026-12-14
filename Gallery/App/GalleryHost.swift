@@ -9,6 +9,8 @@ enum GalleryScenario: String, CaseIterable {
     case long
     /// The agent is busy and the host holds messages.
     case working
+    case activity
+    case activityLong
     /// The host cannot hold a message, so it waits on this device.
     case waitingHere
     /// Two staged files and no text.
@@ -24,6 +26,16 @@ enum GalleryScenario: String, CaseIterable {
     case minimal
     /// Replies that can be quoted into the next message.
     case quoting
+    /// One message waits on the host.
+    case queueOne
+    /// More than fit, with a failed change and two of the same words.
+    case queueMany
+    /// A draft steered into the turn and not yet confirmed.
+    case steering
+    /// The host holds steering for now.
+    case steerHeld
+    /// A request has the composer's place while messages wait.
+    case queueRequest
 }
 
 /// The smallest host app that keeps ChatKit's promises: it re-checks each
@@ -34,7 +46,12 @@ enum GalleryScenario: String, CaseIterable {
 final class GalleryHost {
     /// What can happen without the person touching the conversation.
     enum Event: String, CaseIterable {
+        case correctActivity
         case append, stream, growLater, ask, askNext, settle, refuse, startTurn, finishTurn, switchChat, loseAccess
+        /// The newest change to the next waiting message did not happen.
+        case failChange
+        /// The host sends the next waiting message ten seconds from now.
+        case flushLater
     }
 
     var draft = ""
@@ -60,7 +77,9 @@ final class GalleryHost {
             append(.message(ChatMessage(id: next("sent"), role: .user, text: message.body)))
         case .queue(let message):
             guard message.quote == nil, composer?.submit.mode.queues == true, take(message) else { return }
-            snapshot.waiting.append(ChatWaitingMessage(id: next("waiting"), text: message.text, steer: .enabled))
+            snapshot.waiting.append(ChatWaitingMessage(
+                id: next("waiting"), text: message.text, steer: .enabled, location: .host
+            ))
         case .steer(let message, let turnID):
             guard message.quote == nil, turnID == snapshot.turnControls.turnID, take(message) else { return }
             append(.message(ChatMessage(id: next("steered"), role: .user, text: message.text)))
@@ -140,6 +159,13 @@ final class GalleryHost {
 
     func happen(_ event: Event) {
         switch event {
+        case .correctActivity:
+            guard let turn = snapshot.turns.indices.last,
+                  let index = snapshot.turns[turn].entries.firstIndex(where: { $0.id == "activity-head" }),
+                  case .activity(var group) = snapshot.turns[turn].entries[index],
+                  let failed = group.tools.firstIndex(where: { $0.status == .failed }) else { return }
+            group.tools[failed].status = .succeeded
+            snapshot.turns[turn].entries[index] = .activity(group)
         case .append:
             append(.message(ChatMessage(id: next("reply"), role: .assistant, text: "Reply \(count)\n\nwith a second line.")))
         case .stream:
@@ -169,6 +195,14 @@ final class GalleryHost {
             snapshot.phase = .idle
             snapshot.turnControls = ChatTurnControls()
             composer?.submit = ChatSubmitControl()
+        case .failChange:
+            guard !snapshot.waiting.isEmpty else { return }
+            snapshot.waiting[0].failure = "The host did not remove it."
+        case .flushLater:
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                if !snapshot.waiting.isEmpty { snapshot.waiting.removeFirst() }
+            }
         case .switchChat:
             // The quote is left for ChatKit to drop: it belongs to the old
             // conversation, and must not reach the new one either way.
@@ -326,15 +360,58 @@ final class GalleryHost {
             ChatAttachmentPreview(id: "file", name: "crash-report.txt", kind: .file),
         ]
 
+        func waiting(
+            _ id: String, _ text: String, steer: ChatControl = .enabled, failure: String? = nil
+        ) -> ChatWaitingMessage {
+            ChatWaitingMessage(id: id, text: text, steer: steer, failure: failure, location: .host)
+        }
+        let first = waiting("first", "Run the tests next")
+
         switch scenario {
         case .idle:
             break
+        case .queueOne:
+            busy(.queueOnHost)
+            snapshot.waiting = [first]
+        case .queueMany:
+            busy(.queueOnHost)
+            snapshot.waiting = [
+                first,
+                waiting("second", "Summarize failures", steer: .absent),
+                waiting("third", "Run the tests next", failure: "The host did not remove it."),
+                waiting("fourth", "Then update the changelog with everything that changed since the last release"),
+            ]
+        case .steering:
+            busy(.queueOnHost)
+            snapshot.waiting = [first]
+            snapshot.pendingSteers = [ChatPendingSteer(id: "steer-op")]
+        case .steerHeld:
+            busy(.queueOnHost)
+            snapshot.turnControls.steer = .disabled(reason: "Checking access.")
+            snapshot.waiting = [waiting("first", "Run the tests next", steer: .disabled(reason: "Checking access."))]
+        case .queueRequest:
+            busy(.queueOnHost)
+            snapshot.waiting = [first, waiting("second", "Summarize failures")]
+            pending(Self.request("first"))
         case .long:
             snapshot.turns = (1...12).map { turn("turn\($0)", prompt: "Question \($0)", reply: "Reply to \($0)\n\n" + reply) }
             snapshot.turns[11].isNewest = true
             snapshot.paging = ChatPaging(earlier: .onHost, tailID: "turn12-reply")
         case .working:
             busy(.queueOnHost)
+        case .activity, .activityLong:
+            busy(.queueOnHost)
+            let tools = scenario == .activity ? [
+                ChatTool(id: "activity-head", name: "Bash", summary: "Running command detail", status: .running),
+                ChatTool(id: "activity-failed", name: "Read", summary: "Failed call detail", status: .failed),
+            ] : (1...35).map {
+                ChatTool(id: "activity-\($0)", name: "Read", summary: "Call \($0) detail", status: $0 == 35 ? .failed : .succeeded)
+            }
+            snapshot.turns = [ChatTurn(id: "activity-turn", entries: [
+                .activity(ChatActivityGroup(id: tools[0].id, tools: tools)),
+                .message(ChatMessage(id: "activity-prose", role: .assistant, text: "The answer stays in the transcript.")),
+            ], isNewest: true)]
+            snapshot.paging = ChatPaging(tailID: "activity-prose")
         case .waitingHere:
             busy(.queueOnDevice)
             snapshot.turnControls.steer = .absent

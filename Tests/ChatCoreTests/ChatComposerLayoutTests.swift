@@ -45,7 +45,9 @@ final class ChatComposerLayoutTests: XCTestCase {
         let withFile = layout("later", queueable, files: 1)
         XCTAssertFalse(withFile.queues, "Files are never queued")
         XCTAssertFalse(withFile.canSubmit, "With a file staged the button waits")
-        XCTAssertEqual(withFile.sendSymbol, "arrow.up")
+        XCTAssertEqual(withFile.primaryAction, .queue(.device), "but it is still the Queue button")
+        XCTAssertEqual(withFile.sendSymbol, "clock.arrow.circlepath")
+        XCTAssertEqual(withFile.submitBlockedReason, ChatComposerLayout.filesCannotWaitReason)
 
         let live = layout("now", sendable)
         XCTAssertFalse(live.queues, "A send that would go through never shows the queue glyph")

@@ -51,22 +51,47 @@ public enum ChatMarkdown {
     // MARK: Blocks
 
     public static func blocks(from source: String) -> [Block] {
+        sourcedBlocks(from: source).map(\.block)
+    }
+
+    /// A block and the lines of its message it was read from.
+    package struct SourcedBlock: Equatable, Sendable {
+        package let block: Block
+        /// Line indices, counted from 0 after CRLF becomes LF. Blank lines
+        /// between blocks belong to neither.
+        package let lines: Range<Int>
+    }
+
+    /// The same blocks as `blocks(from:)`, each with the lines it came from,
+    /// so a renderer can tell a block that grew in place from one that was
+    /// inserted before it.
+    package static func sourcedBlocks(from source: String) -> [SourcedBlock] {
         let lines = source
             .replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map(String.init)
         var blocks: [Block] = []
+        var spans: [Range<Int>] = []
         var paragraph: [String] = []
+        var paragraphStart = 0
         var index = 0
+
+        // Every branch below adds exactly one block, from `start` up to
+        // wherever `index` has reached.
+        func record(from start: Int) {
+            while spans.count < blocks.count { spans.append(start..<index) }
+        }
 
         func flushParagraph() {
             guard !paragraph.isEmpty else { return }
             blocks.append(.paragraph(paragraph.joined(separator: "\n")))
+            spans.append(paragraphStart..<(paragraphStart + paragraph.count))
             paragraph.removeAll()
         }
 
         while index < lines.count {
             let line = lines[index]
+            let start = index
             if line.trimmingCharacters(in: .whitespaces).isEmpty {
                 flushParagraph()
                 index += 1
@@ -75,23 +100,27 @@ public enum ChatMarkdown {
             if let fence = Fence(line) {
                 flushParagraph()
                 index = fence.consume(lines, from: index, into: &blocks)
+                record(from: start)
                 continue
             }
             if let heading = heading(line) {
                 flushParagraph()
                 blocks.append(heading)
                 index += 1
+                record(from: start)
                 continue
             }
             if isRule(line) {
                 flushParagraph()
                 blocks.append(.rule)
                 index += 1
+                record(from: start)
                 continue
             }
             if index + 1 < lines.count, line.contains("|"), isTableSeparator(lines[index + 1]) {
                 flushParagraph()
                 index = consumeTable(lines, from: index, into: &blocks)
+                record(from: start)
                 continue
             }
             if quoteBody(line) != nil {
@@ -102,18 +131,21 @@ public enum ChatMarkdown {
                     index += 1
                 }
                 blocks.append(.quote(quoted.joined(separator: "\n")))
+                record(from: start)
                 continue
             }
             if listItem(line) != nil {
                 flushParagraph()
                 index = consumeList(lines, from: index, into: &blocks)
+                record(from: start)
                 continue
             }
+            if paragraph.isEmpty { paragraphStart = index }
             paragraph.append(line)
             index += 1
         }
         flushParagraph()
-        return blocks
+        return zip(blocks, spans).map { SourcedBlock(block: $0, lines: $1) }
     }
 
     private struct Fence {
