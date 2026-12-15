@@ -9,7 +9,7 @@ import SwiftUI
 ///
 /// A quotable one also offers "Ask about this" for one contiguous range,
 /// when it sits in an agent's reply inside a conversation that has quoting
-/// on. Every other text view keeps the system menu alone.
+/// on. Message actions, when offered, appear in their own submenu.
 struct ChatSelectableText: View {
     /// A paragraph, optionally led by a list marker and indented by depth.
     struct Line: Equatable {
@@ -37,9 +37,11 @@ struct ChatSelectableText: View {
     /// Whether this text may be quoted at all. The surroundings decide the
     /// rest: an agent's reply, and a conversation that offers quoting.
     var quotable = false
+    var isPrompt = false
 
-    init(_ text: AttributedString, style: Style = Style(), quotable: Bool = false) {
+    init(_ text: AttributedString, style: Style = Style(), quotable: Bool = false, isPrompt: Bool = false) {
         self.init(lines: [Line(text: text)], style: style, quotable: quotable)
+        self.isPrompt = isPrompt
     }
 
     init(lines: [Line], style: Style = Style(), quotable: Bool = false) {
@@ -49,8 +51,9 @@ struct ChatSelectableText: View {
     }
 
     #if canImport(UIKit)
-    var body: some View { ChatTextView(lines: lines, style: style, quotable: quotable) }
+    var body: some View { ChatTextView(lines: lines, style: style, quotable: quotable, isPrompt: isPrompt) }
     #else
+    @Environment(\.chatActionTarget) private var actionTarget
     @Environment(\.chatColors) private var colors
     @Environment(\.chatTypography) private var typography
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -70,6 +73,7 @@ struct ChatSelectableText: View {
         .foregroundStyle(color)
         .fixedSize(horizontal: !style.wraps, vertical: false)
         .textSelection(.enabled)
+        .modifier(ChatRowActionPresenter(target: actionTarget))
     }
 
     private var color: Color {
@@ -89,6 +93,7 @@ struct ChatTextView: UIViewRepresentable {
     let lines: [ChatSelectableText.Line]
     let style: ChatSelectableText.Style
     let quotable: Bool
+    var isPrompt = false
 
     /// Everything the attributed text is made from.
     struct Source: Equatable {
@@ -111,6 +116,8 @@ struct ChatTextView: UIViewRepresentable {
         var quotable = false
         var target: ChatQuoteTarget?
         var sourceID: String?
+        var actionContext: ChatActionContext?
+        var actionTarget: ChatActionTarget?
         /// Measures text that never wraps, kept equal to `shown`.
         var measure: ChatTextMeasure?
 
@@ -130,6 +137,37 @@ struct ChatTextView: UIViewRepresentable {
         /// The system's own actions, led by "Ask about this" when the
         /// selection can be quoted. Nil leaves the system menu as it is.
         private func menu(_ textView: UITextView, ranges: [NSRange], suggestedActions: [UIMenuElement]) -> UIMenu? {
+            var items: [UIMenuElement] = []
+            if let ask = quoteAction(textView, ranges: ranges) { items.append(ask) }
+            if let actionContext, let actionTarget {
+                let actions = actionContext.router.actions(for: actionTarget)
+                if !actions.isEmpty {
+                    items.append(UIMenu(title: "Message", children: actions.map { item in
+                        UIAction(
+                            title: item.title, subtitle: item.control.disabledReason,
+                            image: UIImage(systemName: item.symbolName),
+                            attributes: item.control.isEnabled ? [] : .disabled
+                        ) { [weak self] _ in
+                            guard self?.actionTarget == actionTarget else { return }
+                            actionContext.router.perform(item.kind, on: actionTarget, scope: actionContext.scope)
+                        }
+                    }))
+                }
+            }
+            return items.isEmpty ? nil : UIMenu(children: items + suggestedActions)
+        }
+
+        func messageAccessibilityActions() -> [UIAccessibilityCustomAction] {
+            guard let actionContext, let actionTarget else { return [] }
+            return ChatActionRouter.accessibilityActions(in: actionContext.router.actions(for: actionTarget)).map { item in
+                UIAccessibilityCustomAction(name: item.title) { [weak self] _ in
+                    guard self?.actionTarget == actionTarget else { return false }
+                    return actionContext.router.perform(item.kind, on: actionTarget, scope: actionContext.scope) != nil
+                }
+            }
+        }
+
+        private func quoteAction(_ textView: UITextView, ranges: [NSRange]) -> UIAction? {
             // One contiguous range only: a union of several would carry the
             // text between them.
             guard quotable, ranges.count == 1, let range = ranges.first,
@@ -166,7 +204,7 @@ struct ChatTextView: UIViewRepresentable {
                 action.attributes = .disabled
                 action.subtitle = problem.message
             }
-            return UIMenu(children: [action] + suggestedActions)
+            return action
         }
 
         private static func selection(of textView: UITextView) -> [NSRange] {
@@ -199,6 +237,9 @@ struct ChatTextView: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.dataDetectorTypes = []
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Keep the text view itself focusable so its prompt actions are
+        // available to VoiceOver.
+        if isPrompt { view.isAccessibilityElement = true }
         return view
     }
 
@@ -216,6 +257,8 @@ struct ChatTextView: UIViewRepresentable {
         coordinator.quotable = quotable
         coordinator.target = context.environment.chatQuoteTarget
         coordinator.sourceID = context.environment.chatQuoteSourceID
+        coordinator.actionContext = context.environment.chatActionContext
+        coordinator.actionTarget = context.environment.chatActionTarget
         let changed = ChatRenderProbe.measure(.compare, size: view.textStorage.length, view: view) {
             coordinator.source != source
         }
@@ -241,6 +284,7 @@ struct ChatTextView: UIViewRepresentable {
                 coordinator.measure = nil
             }
             coordinator.shown = text
+            if isPrompt { view.accessibilityLabel = text.string }
             // Links take the view's tint. Nil inherits the app's own.
             view.tintColor = source.colors.accent == .accentColor ? nil : UIColor(source.colors.accent)
         }
@@ -326,6 +370,15 @@ struct ChatTextView: UIViewRepresentable {
 
     /// A plain `UITextView` whose own layout pass the render probe can time.
     private final class ProbedTextView: UITextView {
+        override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            get {
+                let messageActions = (delegate as? Coordinator)?.messageAccessibilityActions() ?? []
+                let actions = messageActions + (super.accessibilityCustomActions ?? [])
+                return actions.isEmpty ? nil : actions
+            }
+            set { super.accessibilityCustomActions = newValue }
+        }
+
         override func layoutSubviews() {
             ChatRenderProbe.measure(.textLayout, size: textStorage.length, view: self) {
                 super.layoutSubviews()

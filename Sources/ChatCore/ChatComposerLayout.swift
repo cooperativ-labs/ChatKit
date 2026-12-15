@@ -306,7 +306,14 @@ public struct ChatComposerLayout: Equatable, Sendable {
     /// refuses it rather than queueing it.
     public func submitIntent(for message: ChatOutgoingMessage) -> ChatIntent? {
         guard canSubmit else { return nil }
-        return queues ? .queue(message) : .send(message)
+        switch primaryAction {
+        case .send:
+            return .send(message)
+        case .queue(let location):
+            var queuedMessage = message
+            queuedMessage.offeredQueueLocation = location
+            return .queue(queuedMessage)
+        }
     }
 
     /// The one intent a tap on Steer emits, naming the turn it was drawn

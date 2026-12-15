@@ -10,6 +10,8 @@ import SwiftUI
 public struct ChatTranscript: View {
     private let snapshot: ChatSnapshot
     private let onIntent: (ChatIntent) -> Void
+    @Environment(\.chatActionContext) private var actionContext
+    @State private var standaloneRouter = ChatActionRouter()
 
     public init(snapshot: ChatSnapshot, onIntent: @escaping (ChatIntent) -> Void) {
         self.snapshot = snapshot
@@ -17,11 +19,18 @@ public struct ChatTranscript: View {
     }
 
     public var body: some View {
+        let actions = actionContext ?? updateStandaloneRouter()
         // Another conversation starts over: its own scroll position, nothing
         // expanded.
         ChatTranscriptContent(snapshot: snapshot, onIntent: onIntent)
             .id(Identity(conversationID: snapshot.conversationID, unavailable: snapshot.phase == .unavailable))
             .chatControlFont(.body)
+            .environment(\.chatActionContext, actions)
+    }
+
+    private func updateStandaloneRouter() -> ChatActionContext {
+        standaloneRouter.update(snapshot: snapshot, screen: ChatActionScreen(), onIntent: onIntent)
+        return ChatActionContext(router: standaloneRouter, scope: standaloneRouter.scope)
     }
 
     private struct Identity: Hashable {
@@ -45,6 +54,7 @@ private struct ChatTranscriptContent: View {
 
     var body: some View {
         let tailRow = tailRow
+        let newestReplyID = snapshot.newestActionReplyID
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -66,12 +76,12 @@ private struct ChatTranscriptContent: View {
                             }
                             earlierControl
                             ForEach(snapshot.turns.dropLast()) { turn in
-                                rows(of: turn, tailRow: tailRow)
+                                rows(of: turn, tailRow: tailRow, newestReplyID: newestReplyID)
                             }
                         }
                     }
                     if let newest = snapshot.turns.last {
-                        rows(of: newest, tailRow: tailRow)
+                        rows(of: newest, tailRow: tailRow, newestReplyID: newestReplyID)
                     }
                     if snapshot.turns.isEmpty, snapshot.openingContext != nil {
                         // The context already fills the screen, so only a
@@ -210,7 +220,7 @@ private struct ChatTranscriptContent: View {
     }
 
     @ViewBuilder
-    private func rows(of turn: ChatTurn, tailRow: String?) -> some View {
+    private func rows(of turn: ChatTurn, tailRow: String?, newestReplyID: String?) -> some View {
         if let prompt = turn.prompt {
             // Equatable rows let a tail update re-render only the row whose
             // content changed.
@@ -222,6 +232,7 @@ private struct ChatTranscriptContent: View {
         ForEach(turn.entries) { entry in
             ChatEntryRow(
                 entry: entry, inspection: inspection,
+                replyCopyVisible: entry.id == newestReplyID ? snapshot.phase != .working : nil,
                 paged: paging.earlier != .none || paging.hasNewer,
                 onInspect: { follow.inspectActivity() }
             )
@@ -330,11 +341,12 @@ private struct ChatTailPositionKey: PreferenceKey {
 struct ChatEntryRow: View, Equatable {
     let entry: ChatEntry
     let inspection: ChatActivityInspection
+    var replyCopyVisible: Bool?
     let paged: Bool
     let onInspect: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.entry == rhs.entry else { return false }
+        guard lhs.entry == rhs.entry, lhs.replyCopyVisible == rhs.replyCopyVisible else { return false }
         switch lhs.entry {
         case .activity, .event: return lhs.inspection === rhs.inspection && lhs.paged == rhs.paged
         default: return true
@@ -344,7 +356,7 @@ struct ChatEntryRow: View, Equatable {
     var body: some View {
         switch entry {
         case .message(let message):
-            ChatMessageRow(message: message)
+            ChatMessageRow(message: message, replyCopyVisible: replyCopyVisible)
         case .activity(let group):
             ChatActivityDisclosure(group: group, inspection: inspection, paged: paged, onInspect: onInspect)
         case .event(let event):

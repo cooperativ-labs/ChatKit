@@ -589,6 +589,54 @@ final class GalleryUITests: XCTestCase {
         XCTAssertFalse(header.exists)
     }
 
+    func testFirstEditTapAfterTypingWorksInScrollingQueue() {
+        open("queueMany")
+        typeWithSoftwareKeyboard()
+        element("conversation.queued.edit").tap()
+
+        let alert = app.alerts["Add to the end of your draft?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertEqual(log, [])
+        XCTAssertEqual(draft, "I")
+        alert.buttons["Add to draft"].tap()
+        waitFor("edited once") { self.log == ["editWaiting(messageID: \"first\")"] }
+        XCTAssertEqual(draft, "I\n\nRun the tests next")
+        XCTAssertTrue(header.label.hasPrefix("3 queued"), header.label)
+    }
+
+    func testAnEditTapAfterScrollingKeepsTheDraft() {
+        open("queueMany")
+        typeWithSoftwareKeyboard()
+
+        let queue = app.otherElements["conversation.queued"].scrollViews.firstMatch
+        let second = text("Summarize failures")
+        let originalPosition = second.frame.minY - queue.frame.minY
+        queue.swipeUp(velocity: .slow)
+        XCTAssertLessThan(second.frame.minY - queue.frame.minY, originalPosition)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertLessThan(keyboard.frame.minY, app.frame.maxY)
+        XCTAssertEqual(draft, "I")
+        XCTAssertEqual(log, [])
+
+        queue.buttons.matching(identifier: "conversation.queued.edit").element(boundBy: 1).tap()
+        let alert = app.alerts["Add to the end of your draft?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Add to draft"].tap()
+        waitFor("edited the second row once") { self.log == ["editWaiting(messageID: \"second\")"] }
+        XCTAssertEqual(draft, "I\n\nSummarize failures")
+    }
+
+    private func typeWithSoftwareKeyboard() {
+        let field = element("conversation.composer.field")
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        waitFor("software keyboard is on screen") {
+            keyboard.exists && keyboard.frame.minY < self.app.frame.maxY
+        }
+        keyboard.keys["I"].tap()
+    }
+
     func testAnAgreementIsWithdrawnWhenItsMessageHasLeft() {
         open("queueOne")
         type("Mine")
@@ -707,12 +755,25 @@ final class GalleryUITests: XCTestCase {
             XCTAssertTrue(header.waitForExistence(timeout: 5))
             try app.performAccessibilityAudit(for: [.sufficientElementDescription, .hitRegion, .trait]) { issue in
                 // This audits the queue. The gallery's own yellow host strip
-                // is not ChatKit's, the system draws a scroll view's indicator,
-                // and a code block's Copy button belongs to the transcript.
+                // is not ChatKit's and the system draws a scroll view's indicator.
                 guard let element = issue.element else { return false }
                 return element.identifier.hasPrefix("host.") || element.label.contains("scroll bar")
-                    || element.label.hasPrefix("Copy")
             }
         }
+    }
+
+    func testCodeCopyHasAnAccessibleHitRegion() throws {
+        open("idle")
+        let copy = element("conversation.code.copy")
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertTrue(copy.isHittable)
+        XCTAssertGreaterThanOrEqual(copy.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(copy.frame.height, 44)
+        try app.performAccessibilityAudit(for: [.hitRegion]) { issue in
+            guard let element = issue.element else { return false }
+            return element.identifier.hasPrefix("host.") || element.label.contains("scroll bar")
+        }
+        copy.tap()
+        XCTAssertEqual(copy.label, "Copied")
     }
 }

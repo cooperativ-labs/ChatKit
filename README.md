@@ -89,6 +89,16 @@ Why is count published here?
 
 The identifiers in a `ChatQuote` are for scoping it on this device. They are not written into the body.
 
+### Contextual message actions
+
+`ChatActionMenu.actions(for:in:screen:)` gives presenters an ordered list with shared labels, symbols, disabled reasons and confirmation text. The snapshot supplies the conversation, permissions and queue controls. The presenter supplies whether the draft contains words, whether a quote is staged and whether tool details are already shown.
+
+A host that keeps the default policy gets **Copy message**, **Copy code**, **Copy text** and tool **Show details**, including in read-only conversations. ChatKit performs these actions locally. Queue controls keep their existing intents and host responsibilities.
+
+To offer **Use as draft** on the person's earlier plain prompts, set `snapshot.messageActions.useAsDraft = .enabled` in the snapshot passed to `ChatConversation`. The control defaults to `.absent`. The action appears in the **Message** edit-menu group and in the prompt's VoiceOver actions. With words already in the draft, ChatKit asks before adding the prompt. Cancel emits nothing.
+
+When handling `ChatIntent.useAsDraft(messageID:text:)`, recheck current conversation access, verify that the message still exists as a plain prompt with matching text, and confirm the draft can accept it. Then update the draft with `ChatDraft.appending(_:to:)`. The helper appends after a blank line when the draft already has words. Submitting the resulting draft is a separate user action.
+
 ### Queue, Steer and Stop while the agent works
 
 The host app owns the queue: its order, flushing, every change and reconciliation. ChatKit describes what the host reports and emits one intent per tap.
@@ -189,6 +199,14 @@ The queue header, the labelled Queue button, `location`, `activity`, `pendingSte
 - **A host that changes nothing** compiles against it: every new property and parameter has a default. It gets the new header, button and explanations from `ChatUI`. Move its exact pin when ready.
 - **A host that sets** `location`, `activity` or `pendingSteers` needs 1.2.0 or later. In Latch that means raising the lower bound in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift` to `"1.2.0"..<"2.0.0"`, publishing a kit, and moving Overlord Mobile's kit and its ChatKit pin together. 1.2.0 satisfies the current 1.x range, so a change to the interface alone needs no new kit.
 - To try it before the tag, use the workspace described under Develop. Do not commit a path or branch dependency to either app.
+
+### Taking contextual message actions
+
+The Message submenu in selectable prompts and replies copies the original message text, including Markdown in replies. In a fenced code block it also offers Copy code, which keeps indentation and leaves out the fence markers. When quoting is offered, Ask about this comes first. The newest reply has a Copy button below it when the conversation is out of the working phase.
+
+Hold a tool’s title or status for details and Copy text. Hold a queued message for Copy text and its available queue controls. ChatKit exposes enabled actions as named accessibility actions on the text or status itself. Copy text on a failed send writes to the pasteboard and still emits the existing operation intent. Copy and tool inspection are available in read-only conversations.
+
+Contextual message actions are slated for 1.3.0, the next minor after the 1.2.0 queue release. Existing snapshot initializer calls retain the default policy. Hosts with exhaustive intent switches should handle the new case when updating their pin, including hosts that leave the policy off.
 
 ### Roll back
 

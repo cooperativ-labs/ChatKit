@@ -6,6 +6,12 @@ import XCTest
 final class ChatBusyTurnActionTests: XCTestCase {
     private let message = ChatOutgoingMessage(text: "Run the tests next")
 
+    private func queueIntent(offeredLocation: ChatWaitingMessage.Location) -> ChatIntent {
+        var queuedMessage = message
+        queuedMessage.offeredQueueLocation = offeredLocation
+        return .queue(queuedMessage)
+    }
+
     private func layout(
         _ draft: String = "Run the tests next",
         mode: ChatSubmitControl.Mode,
@@ -69,7 +75,7 @@ final class ChatBusyTurnActionTests: XCTestCase {
         let queued = layout(mode: .queueOnHost, turn: running)
         XCTAssertEqual(queued.primaryAction, .queue(.host))
         XCTAssertTrue(queued.queues)
-        XCTAssertEqual(queued.submitIntent(for: message), .queue(message))
+        XCTAssertEqual(queued.submitIntent(for: message), queueIntent(offeredLocation: .host))
         XCTAssertEqual(queued.sendSymbol, "clock.arrow.circlepath")
         XCTAssertEqual(queued.sendAccessibilityLabel(isUploading: false), "Queue message")
         XCTAssertEqual(queued.timingHint, ChatComposerLayout.queueOrSteerHint, "both timings are on screen")
@@ -79,7 +85,7 @@ final class ChatBusyTurnActionTests: XCTestCase {
     func testQueueOnDeviceSaysItWaitsHere() {
         let queued = layout(mode: .queueOnDevice, turn: running)
         XCTAssertEqual(queued.primaryAction, .queue(.device))
-        XCTAssertEqual(queued.submitIntent(for: message), .queue(message))
+        XCTAssertEqual(queued.submitIntent(for: message), queueIntent(offeredLocation: .device))
         XCTAssertEqual(ChatWaitingMessage.Location.device.label, "On this device")
 
         let withoutSteer = layout(mode: .queueOnDevice, turn: ChatTurnControls(turnID: "turn-1", cancel: .enabled))
@@ -101,7 +107,7 @@ final class ChatBusyTurnActionTests: XCTestCase {
     func testTheHostDecidesWhetherFilesWaitInItsQueue() {
         let held = layout("", mode: .queueOnHost, files: 2, turn: running)
         XCTAssertTrue(held.canSubmit, "a host that says it holds files holds them")
-        XCTAssertEqual(held.submitIntent(for: message), .queue(message))
+        XCTAssertEqual(held.submitIntent(for: message), queueIntent(offeredLocation: .host))
         XCTAssertEqual(held.steer, .absent, "files are never steered")
         XCTAssertEqual(held.timingHint, ChatComposerLayout.queueHint)
 
@@ -203,7 +209,7 @@ final class ChatBusyTurnActionTests: XCTestCase {
         XCTAssertFalse(checking.canSteer)
         XCTAssertNil(checking.steerIntent(for: message))
         XCTAssertEqual(checking.timingHint, ChatComposerLayout.queueOrSteerHint)
-        XCTAssertEqual(checking.submitIntent(for: message), .queue(message), "Queue is unaffected")
+        XCTAssertEqual(checking.submitIntent(for: message), queueIntent(offeredLocation: .host), "Queue is unaffected")
 
         let command = layout("/compact", mode: .queueOnHost, turn: running)
         XCTAssertEqual(command.steer, .disabled(reason: "A slash command can't steer a turn."))
@@ -242,7 +248,7 @@ final class ChatBusyTurnActionTests: XCTestCase {
         XCTAssertEqual(old.steer, .enabled)
         XCTAssertEqual(old.stop, .enabled)
         XCTAssertNil(old.steerIntent(for: message), "without a turn identifier no Steer intent can be built")
-        XCTAssertEqual(old.submitIntent(for: message), .queue(message))
+        XCTAssertEqual(old.submitIntent(for: message), queueIntent(offeredLocation: .device))
     }
 }
 

@@ -155,6 +155,7 @@ private struct ChatOperationRow: View {
     @ViewBuilder
     private func button(for action: ChatOperation.Action) -> some View {
         let button = Button(operation.label(for: action)) {
+            if action == .copyText { ChatPasteboard.copy(operation.text) }
             onIntent(.resolveOperation(id: operation.id, action: action))
         }
         switch action {

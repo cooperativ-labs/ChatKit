@@ -1,6 +1,7 @@
 import ChatCore
 import ChatUI
 import SwiftUI
+import UIKit
 
 /// ChatKit on its own: no Latch, no Overlord, no speech service and no
 /// connection. `GalleryHost` stands in for the host app.
@@ -41,10 +42,18 @@ struct GalleryApp: App {
 struct GalleryScreen: View {
     let showsControls: Bool
     @State private var host: GalleryHost
+    @State private var pasteboardText = ""
+    @State private var promptActions = ""
+    private let checksPasteboard = ProcessInfo.processInfo.arguments.contains("-checkPasteboard")
+    private let checksDraftActions = ProcessInfo.processInfo.arguments.contains("-checkDraftActions")
 
     init(scenario: GalleryScenario, showsControls: Bool = false) {
         self.showsControls = showsControls
-        _host = State(initialValue: GalleryHost(scenario))
+        _host = State(initialValue: GalleryHost(
+            scenario,
+            draft: Self.argument("-draft") ?? "",
+            draftConflict: Self.argument("-draftConflict").flatMap(GalleryHost.DraftConflict.init(rawValue:))
+        ))
     }
 
     var body: some View {
@@ -53,6 +62,20 @@ struct GalleryScreen: View {
             conversation
                 .frame(maxWidth: Self.argument("-width").flatMap(Double.init).map { CGFloat($0) } ?? .infinity)
                 .frame(maxWidth: .infinity)
+        }
+        .task {
+            guard checksPasteboard else { return }
+            let pasteboard = UIPasteboard.general
+            pasteboard.string = "uncopied"
+            var changeCount = pasteboard.changeCount
+            pasteboardText = "uncopied"
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                if pasteboard.changeCount != changeCount {
+                    changeCount = pasteboard.changeCount
+                    pasteboardText = pasteboard.string ?? ""
+                }
+            }
         }
     }
 
@@ -76,10 +99,41 @@ struct GalleryScreen: View {
         }
     }
 
+    private func schedule(_ event: GalleryHost.Event) {
+        Task {
+            try? await Task.sleep(for: .seconds(20))
+            host.happen(event)
+        }
+    }
+
     private static func argument(_ name: String) -> String? {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
         return arguments[index + 1]
+    }
+
+    // XCUITest cannot invoke UIKit custom actions. Exercise the actions
+    // exported by the on-screen prompt's accessibility element.
+    private func invokePromptAccessibilityAction() {
+        func findPrompt(in view: UIView) -> UITextView? {
+            if let textView = view as? UITextView, textView.attributedText.string == "Copy the **original** prompt." {
+                return textView
+            }
+            return view.subviews.lazy.compactMap(findPrompt).first
+        }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        guard let prompt = windows.lazy.compactMap(findPrompt).first else {
+            promptActions = "Prompt text view missing"
+            return
+        }
+        guard prompt.isAccessibilityElement else {
+            promptActions = "Prompt text view is outside accessibility"
+            return
+        }
+        let actions = prompt.accessibilityCustomActions ?? []
+        let handled = actions.first { $0.name == "Use as draft" }.map { $0.actionHandler?($0) ?? false } ?? false
+        promptActions = actions.isEmpty ? "No custom actions" : actions.map(\.name).joined(separator: ", ")
+        if handled { promptActions += " (handled)" }
     }
 
     /// What the host app's side of the conversation does, and what it heard.
@@ -100,6 +154,36 @@ struct GalleryScreen: View {
                 .accessibilityIdentifier("host.draft")
             Text("quote: " + (host.quote.map { GalleryHost.escaped($0.text) } ?? ""))
                 .accessibilityIdentifier("host.quote")
+            if checksPasteboard {
+                HStack {
+                    Button("Phase") { host.togglePhaseForActionCheck() }
+                        .accessibilityIdentifier("host.togglePhase")
+                    Button("Lose access soon") { schedule(.loseAccess) }
+                        .accessibilityIdentifier("host.scheduleLoseAccess")
+                    Button("Switch soon") { schedule(.switchChat) }
+                        .accessibilityIdentifier("host.scheduleSwitchChat")
+                }
+                Text("pasteboard: " + GalleryHost.escaped(pasteboardText))
+                    .accessibilityIdentifier("host.pasteboard")
+            }
+            if checksDraftActions {
+                HStack {
+                    Button("Disable reuse soon") {
+                        Task {
+                            try? await Task.sleep(for: .seconds(18))
+                            host.disableDraftReuse()
+                        }
+                    }
+                    .accessibilityIdentifier("host.scheduleDisableDraftReuse")
+                    Button("Invoke prompt action", action: invokePromptAccessibilityAction)
+                        .accessibilityIdentifier("host.invokePromptAction")
+                }
+                Text(host.snapshot.messageActions.useAsDraft.isEnabled ? "Reuse enabled" : "Reuse off")
+                    .accessibilityIdentifier("host.draftReusePolicy")
+                if !promptActions.isEmpty {
+                    Text(promptActions).accessibilityIdentifier("host.promptActions")
+                }
+            }
         }
         .font(.system(size: 11))
         .lineLimit(1)

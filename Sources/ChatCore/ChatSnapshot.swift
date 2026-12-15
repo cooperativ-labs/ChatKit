@@ -31,6 +31,8 @@ public struct ChatSnapshot: Equatable, Sendable {
     /// shown apart from `waiting` and never counted with it.
     public var pendingSteers: [ChatPendingSteer]
     public var input: ChatInput
+    /// Which contextual actions the host app offers on delivered messages.
+    public var messageActions: ChatMessageActions
     /// The host's confirmed active request when its history row is outside
     /// the rendered window. Supply the actual mapped request, with current
     /// eligibility and answer attempt, and clear it on resolution or loss
@@ -51,7 +53,8 @@ public struct ChatSnapshot: Equatable, Sendable {
         operations: [ChatOperation] = [],
         waiting: [ChatWaitingMessage] = [],
         pendingSteers: [ChatPendingSteer] = [],
-        input: ChatInput
+        input: ChatInput,
+        messageActions: ChatMessageActions = ChatMessageActions()
     ) {
         self.conversationID = conversationID
         self.phase = phase
@@ -67,6 +70,7 @@ public struct ChatSnapshot: Equatable, Sendable {
         self.waiting = waiting
         self.pendingSteers = pendingSteers
         self.input = input
+        self.messageActions = messageActions
     }
 
     /// The waiting messages and pending steers in a line.

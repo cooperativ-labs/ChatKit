@@ -33,6 +33,7 @@ final class ChatMarkdownIdentity {
     struct Entry: Identifiable {
         let id: Int
         let block: ChatMarkdown.Block
+        let startLine: Int
     }
 
     private struct Placed {
@@ -70,7 +71,7 @@ final class ChatMarkdownIdentity {
     func apply(_ parsed: [ChatMarkdown.SourcedBlock], of text: String) -> [Entry] {
         let ids = match(parsed)
         placed = zip(parsed, ids).map { Placed(id: $1, block: $0.block, lines: $0.lines) }
-        entries = placed.map { Entry(id: $0.id, block: $0.block) }
+        entries = placed.map { Entry(id: $0.id, block: $0.block, startLine: $0.lines.lowerBound) }
         self.text = text
         inlinePrevious = inlineCurrent
         inlineCurrent = [:]

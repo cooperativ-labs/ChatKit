@@ -62,7 +62,7 @@ private struct ChatMarkdownBlocks: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(entries) { entry in
-                ChatMarkdownBlock(block: entry.block, style: style, inline: inline)
+                ChatMarkdownBlock(block: entry.block, startLine: entry.startLine, style: style, inline: inline)
                     .equatable()
             }
         }
@@ -72,13 +72,16 @@ private struct ChatMarkdownBlocks: View, Equatable {
 
 private struct ChatMarkdownBlock: View, Equatable {
     let block: ChatMarkdown.Block
+    let startLine: Int
     let style: ChatTextStyle
     /// The row's inline cache. Results depend on the text alone, never on
     /// fonts or colors, which are applied below and follow the environment.
     let inline: (String) -> AttributedString
 
+    @Environment(\.chatActionTarget) private var actionTarget
+
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.style == rhs.style && ChatMarkdownIdentity.identical(lhs.block, rhs.block)
+        lhs.style == rhs.style && lhs.startLine == rhs.startLine && ChatMarkdownIdentity.identical(lhs.block, rhs.block)
     }
 
     var body: some View {
@@ -96,6 +99,7 @@ private struct ChatMarkdownBlock: View, Equatable {
             .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
             ChatCodeBlock(language: language, code: code)
+                .environment(\.chatActionTarget, codeTarget)
         case .list(let items):
             // One text view for the whole list, so a selection can run
             // across items.
@@ -117,6 +121,11 @@ private struct ChatMarkdownBlock: View, Equatable {
         case .rule:
             Divider()
         }
+    }
+
+    private var codeTarget: ChatActionTarget? {
+        guard case .message(let id) = actionTarget else { return nil }
+        return .code(messageID: id, blockStartLine: startLine)
     }
 }
 
@@ -227,6 +236,8 @@ struct ChatCodeBlock: View {
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         .font(.caption)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(copied ? "Copied" : "Copy code")

@@ -13,7 +13,7 @@ struct ChatActivityDisclosure: View {
         let scope = ChatActivityInspection.Scope.run(group)
         ChatActivityPanel(
             scope: scope, inspection: inspection, tally: tally, detailCount: group.tools.count, paged: paged,
-            title: single?.descriptor.title, status: single?.status.displayLabel,
+            title: single?.descriptor.title, status: single?.status.displayLabel, toolID: single?.id,
             symbol: single.map { toolSymbol($0.status) } ?? groupSymbol(tally),
             offersFailureFilter: single == nil,
             firstFailedCall: { group.tools.first { $0.status == .failed }?.id },
@@ -30,7 +30,7 @@ struct ChatActivityDisclosure: View {
     }
 
     private func toolRow(_ tool: ChatTool, in scope: ChatActivityInspection.Scope) -> some View {
-        ChatToolRow(tool: tool) { isFocused in
+        ChatToolRow(tool: tool, inspection: inspection, groupScope: scope, onInspect: onInspect) { isFocused in
             inspection.focusTool(tool.id, in: scope, isFocused: isFocused)
         }
     }
@@ -52,6 +52,7 @@ private struct ChatActivityPanel<Detail: View, Failures: View>: View {
     let paged: Bool
     var title: String?
     var status: String?
+    var toolID: String?
     let symbol: String
     var offersFailureFilter = true
     var firstFailedCall: () -> String? = { nil }
@@ -98,6 +99,19 @@ private struct ChatActivityPanel<Detail: View, Failures: View>: View {
                     }
                     .accessibilityLabel(header(includesFailures: true, separator: ", "))
                 }
+                .modifier(ChatRowActionPresenter(
+                    target: toolID.map { .tool(id: $0) },
+                    showsToolDetails: choice != nil,
+                    toggleDetails: {
+                        if inspection.choice(in: scope) == nil {
+                            onInspect()
+                            inspection.open(scope, mode: .all, focusing: toolID)
+                        } else {
+                            inspection.close(scope)
+                        }
+                    },
+                    contextMenu: true
+                ))
                 .tint(.secondary)
                 .accessibilityIdentifier("conversation.activity.disclosure")
                 .accessibilityFocused($focusedControl, equals: .disclosure)
@@ -170,12 +184,17 @@ private struct ChatActivityPanel<Detail: View, Failures: View>: View {
 
 private struct ChatToolRow: View {
     let tool: ChatTool
+    let inspection: ChatActivityInspection
+    var groupScope: ChatActivityInspection.Scope?
     var agentPath: [String] = []
+    let onInspect: () -> Void
     var onFocus: (Bool) -> Void = { _ in }
     @AccessibilityFocusState private var statusFocused: Bool
 
     var body: some View {
         let descriptor = tool.descriptor
+        let scope = groupScope ?? .tool(tool.id)
+        let showsDetails = inspection.choice(in: scope) != nil
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: toolSymbol(tool.status))
                 .accessibilityHidden(true)
@@ -188,8 +207,25 @@ private struct ChatToolRow: View {
                 }
                 Text("\(descriptor.title) · \(tool.status.displayLabel)")
                     .chatFont(.caption, .medium)
+                    .modifier(ChatRowActionPresenter(
+                        target: .tool(id: tool.id), showsToolDetails: showsDetails,
+                        toggleDetails: {
+                            if inspection.choice(in: scope) == nil {
+                                onInspect()
+                                inspection.open(scope, mode: .all, focusing: tool.id)
+                            } else {
+                                inspection.close(scope)
+                            }
+                        },
+                        contextMenu: true
+                    ))
                     .accessibilityFocused($statusFocused)
                     .onChange(of: statusFocused) { _, isFocused in onFocus(isFocused) }
+                if groupScope == nil, showsDetails {
+                    Text(tool.name)
+                        .chatFont(.caption2, role: .monospace)
+                        .textSelection(.enabled)
+                }
                 if let provider = descriptor.provider {
                     Text(provider).chatFont(.caption2).foregroundStyle(.secondary)
                 }
@@ -239,7 +275,7 @@ struct ChatAgentEventRow: View {
                     }
                 } failures: { limit in
                     ForEach(ChatActivityTally.failures(in: event.children).prefix(limit)) { failure in
-                        ChatToolRow(tool: failure.tool, agentPath: failure.agentPath)
+                        ChatToolRow(tool: failure.tool, inspection: inspection, agentPath: failure.agentPath, onInspect: onInspect)
                     }
                 }
             case .checklist(let checklist):
@@ -258,7 +294,7 @@ struct ChatAgentEventRow: View {
             case .message(let message):
                 ChatMarkdownView(text: message.text, style: .footnote)
             case .tool(let tool):
-                ChatToolRow(tool: tool)
+                ChatToolRow(tool: tool, inspection: inspection, onInspect: onInspect)
             case .request(let request):
                 Label(request.prompt, systemImage: "questionmark.bubble")
                 Text(request.outcome)

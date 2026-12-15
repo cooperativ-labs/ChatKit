@@ -14,7 +14,8 @@ public enum ChatIntent: Equatable, Sendable {
     /// tap on Send must not quietly become Queue. The host app clears the
     /// draft when it takes the message, and only then.
     case send(ChatOutgoingMessage)
-    /// Let the draft wait for the agent.
+    /// Let the draft wait for the agent. The message carries the destination
+    /// the composer offered, so hosts can refuse a less durable fallback.
     case queue(ChatOutgoingMessage)
     /// Stop the running turn; nil when the host did not name it.
     case cancelTurn(turnID: String?)
@@ -25,6 +26,8 @@ public enum ChatIntent: Equatable, Sendable {
     case steerWaiting(messageID: String, turnID: String)
     /// Take a waiting message back into the draft.
     case editWaiting(messageID: String)
+    /// Put an earlier plain prompt into the draft. Never submits it.
+    case useAsDraft(messageID: String, text: String)
     /// Drop a waiting message without sending it.
     case removeWaiting(messageID: String)
     /// Deal with a send that did not simply succeed.
@@ -55,6 +58,9 @@ public struct ChatOutgoingMessage: Equatable, Sendable {
     /// app writes the body to send with `ChatQuoteFormat` once it takes the
     /// message, and clears this quote with the draft.
     public var quote: ChatQuote?
+    /// Where Queue was offered to wait, before the host rechecks the tap.
+    /// Nil for older callers and messages without a queue offer.
+    public var offeredQueueLocation: ChatWaitingMessage.Location? = nil
 
     public init(text: String, fileIDs: [String] = [], quote: ChatQuote? = nil) {
         self.text = text

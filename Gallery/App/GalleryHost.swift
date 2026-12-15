@@ -36,6 +36,10 @@ enum GalleryScenario: String, CaseIterable {
     case steerHeld
     /// A request has the composer's place while messages wait.
     case queueRequest
+    case messageActions
+    case useAsDraft
+    case messageActionsReadOnly
+    case messageActionsFailedSend
 }
 
 /// The smallest host app that keeps ChatKit's promises: it re-checks each
@@ -54,6 +58,10 @@ final class GalleryHost {
         case flushLater
     }
 
+    enum DraftConflict: String {
+        case files, quote, dictating, request
+    }
+
     var draft = ""
     /// Kept apart from the draft, and cleared with it.
     var quote: ChatQuote?
@@ -62,8 +70,29 @@ final class GalleryHost {
     private(set) var snapshot: ChatSnapshot
     private var count = 0
 
-    init(_ scenario: GalleryScenario) {
+    init(_ scenario: GalleryScenario, draft: String = "", draftConflict: DraftConflict? = nil) {
         snapshot = Self.snapshot(scenario)
+        self.draft = draft
+        switch draftConflict {
+        case .files:
+            composer?.attachments.items = [.init(id: "log", name: "build.log", kind: .file)]
+        case .quote:
+            quote = ChatQuote(conversationID: snapshot.conversationID, messageID: "action-reply", text: "Newest reply")
+        case .dictating:
+            composer?.recording.phase = .listening
+        case .request:
+            happen(.ask)
+        case nil:
+            break
+        }
+    }
+
+    func togglePhaseForActionCheck() {
+        snapshot.phase = snapshot.phase == .working ? .idle : .working
+    }
+
+    func disableDraftReuse() {
+        snapshot.messageActions.useAsDraft = .absent
     }
 
     // MARK: - Intents
@@ -87,6 +116,14 @@ final class GalleryHost {
             guard let message = snapshot.waiting.first(where: { $0.id == id }) else { return }
             snapshot.waiting.removeAll { $0.id == id }
             draft = draft.isEmpty ? message.text : draft + "\n\n" + message.text
+        case .useAsDraft(let id, let text):
+            let actions = ChatActionMenu.actions(
+                for: .message(id: id), in: snapshot, screen: .init(hasQuote: quote != nil)
+            )
+            guard actions.contains(where: { $0.kind == .useAsDraft && $0.control.isEnabled }),
+                  let prompt = snapshot.turns.compactMap(\.prompt).first(where: { $0.id == id }),
+                  prompt.text.utf8.elementsEqual(text.utf8) else { return }
+            draft = ChatDraft.appending(text, to: draft)
         case .removeWaiting(let id), .steerWaiting(let id, _):
             snapshot.waiting.removeAll { $0.id == id }
         case .cancelTurn:
@@ -150,7 +187,9 @@ final class GalleryHost {
         case .send(let message): "send(\(message.text);\(message.fileIDs.joined(separator: ",")))"
         case .queue(let message): "queue(\(message.text);\(message.fileIDs.joined(separator: ",")))"
         case .steer(let message, let turn): "steer(\(message.text);\(turn))"
+        case .useAsDraft(let id, let text): "useAsDraft(\(id);\(escaped(text)))"
         case .answer(let answer): "answer(\(answer.requestID);\(answer.content))"
+        case .resolveOperation(let id, .copyText): "resolveOperation(\(id);copyText)"
         default: "\(intent)"
         }
     }
@@ -444,6 +483,40 @@ final class GalleryHost {
         case .readOnly:
             snapshot.input = .readOnly(ChatNotice(id: "view", kind: .readOnly, title: "This phone can only watch."))
             return snapshot
+        case .messageActions, .messageActionsReadOnly, .useAsDraft:
+            snapshot.turns = [
+                turn("older", prompt: "Earlier prompt", reply: "Earlier reply"),
+                ChatTurn(
+                    id: "action-prompt", prompt: ChatMessage(id: "action-prompt", role: .user, text: "Copy the **original** prompt."),
+                    entries: [
+                        .activity(ChatActivityGroup(id: "action-tool", tools: [
+                            ChatTool(id: "action-tool", name: "Bash", summary: "swift test --filter Copy", status: .succeeded),
+                        ])),
+                        .message(ChatMessage(id: "action-reply", role: .assistant, text: "Newest **reply**.\n\n```swift\n    let answer = 42\n```")),
+                    ],
+                    isNewest: true
+                ),
+            ]
+            snapshot.paging = ChatPaging(tailID: "action-reply")
+            composer.quoting = ChatQuoting(control: .enabled)
+            if scenario != .messageActions {
+                snapshot.messageActions.useAsDraft = .enabled
+            }
+            if scenario == .useAsDraft {
+                snapshot.turns[0].entries.append(.message(ChatMessage(
+                    id: "action-command", role: .user, text: "<bash-input>pwd</bash-input><bash-stdout>/work</bash-stdout>"
+                )))
+            }
+            if scenario == .messageActionsReadOnly {
+                snapshot.waiting = [first]
+                snapshot.input = .readOnly(ChatNotice(id: "view", kind: .readOnly, title: "This phone can only watch."))
+                return snapshot
+            }
+        case .messageActionsFailedSend:
+            snapshot.operations = [ChatOperation(
+                id: "failed-copy", text: "Failed send: exact **text**.", kind: .refused, title: "Message refused",
+                detail: "The agent did not accept the message.", actions: [.copyText]
+            )]
         case .unconfirmed:
             snapshot.operations = [ChatOperation(
                 id: "op", text: "Did this arrive?", kind: .uncertain, title: "Not confirmed",

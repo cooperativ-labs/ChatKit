@@ -12,11 +12,12 @@ final class ChatActivityInspection {
     enum Scope {
         case run(ChatActivityGroup)
         case agent(String)
+        case tool(String)
 
         func contains(_ anchor: Anchor) -> Bool {
             switch (self, anchor) {
             case (.run(let group), .tool(let id)): group.tools.contains { $0.id == id }
-            case (.agent(let id), .agent(let anchorID)): id == anchorID
+            case (.agent(let id), .agent(let anchorID)), (.tool(let id), .tool(let anchorID)): id == anchorID
             default: false
             }
         }
@@ -25,6 +26,7 @@ final class ChatActivityInspection {
             switch self {
             case .run(let group): (toolID ?? group.tools.first?.id).map(Anchor.tool)
             case .agent(let id): .agent(id)
+            case .tool(let id): .tool(id)
             }
         }
     }

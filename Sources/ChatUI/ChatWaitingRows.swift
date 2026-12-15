@@ -25,12 +25,9 @@ struct ChatWaitingRows: View {
     let hasRoom: Bool
     /// Puts the keyboard away.
     let makeRoom: () -> Void
-    /// Editing may need the person's agreement first, so it is not an intent yet.
-    let onEdit: (String) -> Void
-    let onIntent: (ChatIntent) -> Void
-
     @State private var listHeight: CGFloat = 0
     @Environment(\.chatColors) private var colors
+    @Environment(\.chatActionContext) private var actions
 
     private var summary: ChatWaitingSummary {
         ChatWaitingSummary(waiting: messages, pendingSteers: pendingSteers)
@@ -141,6 +138,8 @@ struct ChatWaitingRows: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
         }
+        // Keep the composer in place while someone scrolls to a row action.
+        .scrollDismissesKeyboard(.never)
         .scrollBounceBehavior(.basedOnSize)
         // Nothing to scroll while the rows fit.
         .scrollDisabled(listHeight <= heightLimit)
@@ -159,6 +158,7 @@ struct ChatWaitingRows: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Queued message \(position) of \(messages.count): \(message.text)")
+                    .modifier(ChatRowActionPresenter(target: .waiting(id: message.id)))
             }
             if let state = state(of: message) {
                 Text(state)
@@ -183,6 +183,7 @@ struct ChatWaitingRows: View {
             }
         }
         .padding(10)
+        .modifier(ChatRowActionPresenter(target: .waiting(id: message.id), contextMenu: true, accessibility: false))
         .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("conversation.queued.message")
@@ -209,8 +210,8 @@ struct ChatWaitingRows: View {
 
     private func controls(_ message: ChatWaitingMessage) -> some View {
         ChatButtonRow {
-            if message.steer.isOffered, let turnID {
-                Button { onIntent(.steerWaiting(messageID: message.id, turnID: turnID)) } label: {
+            if message.steer.isOffered, turnID != nil {
+                Button { perform(.steer, for: message.id) } label: {
                     label("Steer", systemImage: "arrow.turn.down.right")
                 }
                 .tint(colors.accent)
@@ -219,7 +220,7 @@ struct ChatWaitingRows: View {
                 .accessibilityIdentifier("conversation.queued.steer")
             }
             if message.edit.isOffered {
-                Button { onEdit(message.id) } label: {
+                Button { perform(.edit, for: message.id) } label: {
                     label("Edit", systemImage: "pencil")
                 }
                 .disabled(!message.edit.isEnabled)
@@ -227,7 +228,7 @@ struct ChatWaitingRows: View {
                 .accessibilityIdentifier("conversation.queued.edit")
             }
             if message.remove.isOffered {
-                Button(role: .destructive) { onIntent(.removeWaiting(messageID: message.id)) } label: {
+                Button(role: .destructive) { perform(.remove, for: message.id) } label: {
                     label("Delete", systemImage: "trash")
                 }
                 .disabled(!message.remove.isEnabled)
@@ -236,6 +237,11 @@ struct ChatWaitingRows: View {
             }
         }
         .buttonStyle(.bordered)
+    }
+
+    private func perform(_ kind: ChatAction.Kind, for messageID: String) {
+        guard let actions else { return }
+        actions.router.perform(kind, on: .waiting(id: messageID), scope: actions.scope)
     }
 
     /// Tall enough that the bordered button is a 44pt target.

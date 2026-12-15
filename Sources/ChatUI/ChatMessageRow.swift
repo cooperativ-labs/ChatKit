@@ -7,12 +7,21 @@ import SwiftUI
 /// command), full width when the agent's machinery did.
 struct ChatMessageRow: View, Equatable {
     let message: ChatMessage
+    var replyCopyVisible: Bool?
 
     @Environment(\.chatColors) private var colors
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.message == rhs.message }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.replyCopyVisible == rhs.replyCopyVisible
+    }
 
     var body: some View {
+        content
+            .environment(\.chatActionTarget, message.envelope == nil ? .message(id: message.id) : nil)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch message.role {
         case .user:
             if let envelope = message.envelope {
@@ -22,9 +31,14 @@ struct ChatMessageRow: View, Equatable {
             }
         case .assistant:
             // Only the agent's own replies can be quoted.
-            ChatMarkdownView(text: message.text)
-                .environment(\.chatQuoteSourceID, message.id)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                ChatMarkdownView(text: message.text)
+                    .environment(\.chatQuoteSourceID, message.id)
+                if let replyCopyVisible {
+                    ChatReplyCopyButton(message: message, isVisible: replyCopyVisible)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .other:
             ChatMarkdownView(text: message.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -58,7 +72,7 @@ struct ChatMessageRow: View, Equatable {
 
     private var bubble: some View {
         VStack(alignment: .trailing, spacing: 3) {
-            ChatSelectableText(AttributedString(message.text))
+            ChatSelectableText(AttributedString(message.text), isPrompt: true)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(colors.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
