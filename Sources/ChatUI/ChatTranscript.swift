@@ -4,9 +4,8 @@ import SwiftUI
 /// The scrolling transcript: the opening context, turns, history paging, and
 /// tail following.
 ///
-/// Whether to move the viewport is decided by `ChatTailFollowState`; this
-/// view only reports events to it and applies the action it returns. That
-/// depends on every row keeping its identifier while it streams.
+/// `ChatTailFollowState` decides when to follow the tail. While paused, the
+/// transcript restores the measured position of the reader's logical item.
 public struct ChatTranscript: View {
     private let snapshot: ChatSnapshot
     private let onIntent: (ChatIntent) -> Void
@@ -46,8 +45,14 @@ private struct ChatTranscriptContent: View {
     @State private var follow = ChatTailFollowState()
     @State private var viewportHeight: CGFloat = 0
     @State private var userIsDragging = false
+    @GestureState private var dragIsActive = false
     @State private var tail = ChatTailRowSize()
     @State private var inspection = ChatActivityInspection()
+    @State private var reading = ChatReadingAnchorState()
+    @State private var readingScroll = ChatReadingScroll()
+    #if canImport(UIKit)
+    @State private var readingViewport = ChatReadingViewport()
+    #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var paging: ChatPaging { snapshot.paging }
@@ -73,6 +78,7 @@ private struct ChatTranscriptContent: View {
                                 ChatOpeningContextRow(context: context)
                                     .equatable()
                                     .id(context.id)
+                                    .chatReadingMarker(rowID: context.id, .row)
                             }
                             earlierControl
                             ForEach(snapshot.turns.dropLast()) { turn in
@@ -89,7 +95,11 @@ private struct ChatTranscriptContent: View {
                         ChatEmptyTranscript(phase: snapshot.phase, showsMark: false)
                     }
                     if paging.hasNewer {
-                        Button("Show newer messages") { onIntent(.loadNewer) }
+                        Button("Show newer messages") {
+                            readingScroll.cancel()
+                            reading.invalidate()
+                            onIntent(.loadNewer)
+                        }
                             .buttonStyle(.bordered)
                             .frame(maxWidth: .infinity)
                     }
@@ -98,8 +108,8 @@ private struct ChatTranscriptContent: View {
                         .background {
                             GeometryReader { geometry in
                                 Color.clear.preference(
-                                    key: ChatTailPositionKey.self,
-                                    value: geometry.frame(in: .named("conversation.transcript.scroll")).maxY
+                                    key: ChatReadingGeometryKey.self,
+                                    value: .init(tailBottom: geometry.frame(in: .named("conversation.transcript.scroll")).maxY)
                                 )
                             }
                         }
@@ -110,7 +120,18 @@ private struct ChatTranscriptContent: View {
                 // scroll view itself stays full width so edge drags still scroll.
                 .frame(maxWidth: ChatMetrics.maxColumnWidth)
                 .frame(maxWidth: .infinity)
+                .background {
+                    #if os(iOS)
+                    if #unavailable(iOS 18) {
+                        ChatLegacyReadingScroll(scroll: readingScroll, onMovement: readingMovementChanged)
+                    }
+                    #endif
+                }
             }
+            #if canImport(UIKit)
+            .environment(\.chatReadingViewport, readingViewport)
+            #endif
+            .chatReadingScroll(readingScroll, onMovement: readingMovementChanged)
             .coordinateSpace(name: "conversation.transcript.scroll")
             // Dragging down through the keyboard pulls it away with the finger,
             // as in Messages; releasing above its top edge brings it back.
@@ -127,6 +148,16 @@ private struct ChatTranscriptContent: View {
             .background {
                 GeometryReader { geometry in
                     Color.clear
+                        #if canImport(UIKit)
+                        .background { ChatReadingViewportOrigin(viewport: readingViewport) }
+                        #endif
+                        // This background is inside the conversation's safe
+                        // area insets. Its size defines the unobscured bounds
+                        // from the scroll coordinate space's local origin.
+                        .preference(
+                            key: ChatReadingGeometryKey.self,
+                            value: .init(viewport: CGRect(origin: .zero, size: geometry.size))
+                        )
                         .onAppear { viewportHeight = geometry.size.height }
                         .onChange(of: geometry.size.height) { old, height in
                             viewportHeight = height
@@ -153,27 +184,49 @@ private struct ChatTranscriptContent: View {
                 guard let measured else { return }
                 if tail.resized(measured) { keepTailInView(proxy) }
             }
-            .onPreferenceChange(ChatTailPositionKey.self) { bottom in
-                guard let bottom, viewportHeight > 0 else { return }
-                follow.viewportMoved(
-                    distanceFromBottom: max(0, Double(bottom - viewportHeight)),
-                    isUserDriven: userIsDragging
-                )
+            .onPreferenceChange(ChatReadingGeometryKey.self) { geometry in
+                reading.record(geometry)
+                readingScroll.record(geometry)
+                if follow.isFollowing || readingScroll.isMoving || !readingScroll.canRestore {
+                    reportTail(geometry)
+                }
+                if !follow.isFollowing, readingScroll.canRestore {
+                    restoreReadingPosition(proxy)
+                }
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 5)
-                    .onChanged { _ in userIsDragging = true }
-                    .onEnded { _ in userIsDragging = false }
+                    .updating($dragIsActive) { _, active, _ in active = true }
+                    .onChanged { drag in
+                        userIsDragging = true
+                        guard !readingScroll.gestureIsMoving,
+                              abs(drag.translation.height) >= abs(drag.translation.width) else { return }
+                        readingScroll.gestureIsMoving = true
+                        readingMovementChanged()
+                    }
             )
+            .onChange(of: dragIsActive) { _, active in
+                if !active {
+                    userIsDragging = false
+                    readingScroll.gestureIsMoving = false
+                    readingMovementChanged()
+                }
+            }
             .accessibilityIdentifier("conversation.transcript")
             .onAppear {
                 guard !paging.hasNewer, let row = tailRow else { return }
                 proxy.scrollTo(row, anchor: .bottom)
             }
+            .onDisappear {
+                readingScroll.cancel()
+                reading.invalidate()
+            }
             .overlay(alignment: .bottomTrailing) {
                 if follow.showsJumpToLatest, paging.tailID != nil {
                     Button {
+                        readingScroll.cancel()
                         apply(follow.jumpToLatest(reduceMotion: reduceMotion), proxy)
+                        reading.followChanged(isFollowing: follow.isFollowing)
                         // Brings back the newest rows if they are not shown;
                         // following is on again, so they are scrolled to.
                         onIntent(.jumpToLatest)
@@ -186,16 +239,47 @@ private struct ChatTranscriptContent: View {
                     .padding(16)
                 }
             }
-            .onChange(of: paging.prependAnchorID) { _, anchor in
-                // Restoring the old first row after a history prepend keeps the
-                // reader's viewport stable instead of jumping toward the past.
-                apply(follow.historyPrepended(anchorID: anchor.flatMap(snapshot.rowID(containing:))), proxy)
+            .onChange(of: ChatReadingHistoryHead(snapshot)) { old, new in
+                if let hint = new.prependHint(after: old, in: snapshot) {
+                    if !follow.isFollowing, readingScroll.canRestore {
+                        reading.historyPrepended(hint: hint)
+                        restoreReadingPosition(proxy)
+                    } else if new.prependHint != old.prependHint {
+                        apply(follow.historyPrepended(anchorID: snapshot.rowID(containing: hint)), proxy)
+                    }
+                }
             }
             .onChange(of: paging.tailID) { _, id in
                 guard id != nil else { return }
                 apply(follow.itemsAppended(tailIsRendered: !paging.hasNewer, reduceMotion: reduceMotion), proxy)
             }
         }
+    }
+
+    private func readingMovementChanged() {
+        reading.movementChanged(isMoving: readingScroll.isUserMoving)
+        if readingScroll.isMoving { readingScroll.cancel() }
+    }
+
+    private func reportTail(_ geometry: ChatReadingGeometry) {
+        guard let bottom = geometry.tailBottom, viewportHeight > 0 else { return }
+        let distance: CGFloat
+        if !follow.isFollowing, !readingScroll.isMoving, let metrics = readingScroll.metrics {
+            distance = metrics.maximumY - metrics.offset.y
+        } else {
+            distance = bottom - viewportHeight
+        }
+        follow.viewportMoved(
+            distanceFromBottom: max(0, Double(distance)),
+            isUserDriven: userIsDragging
+        )
+        reading.followChanged(isFollowing: follow.isFollowing)
+    }
+
+    private func restoreReadingPosition(_ proxy: ScrollViewProxy) {
+        readingScroll.enqueue(reading: reading, snapshot: snapshot, realize: { row in
+            proxy.scrollTo(row, anchor: .top)
+        }, reportTail: reportTail)
     }
 
     /// Scrolls to the newest row again after it, or the space for it, changed
@@ -228,17 +312,23 @@ private struct ChatTranscriptContent: View {
                 .equatable()
                 .id(prompt.id)
                 .modifier(ChatTailRowMeasure(id: prompt.id, isTail: prompt.id == tailRow))
+                .chatReadingMarker(rowID: prompt.id, .row)
         }
         ForEach(turn.entries) { entry in
             ChatEntryRow(
                 entry: entry, inspection: inspection,
                 replyCopyVisible: entry.id == newestReplyID ? snapshot.phase != .working : nil,
                 paged: paging.earlier != .none || paging.hasNewer,
-                onInspect: { follow.inspectActivity() }
+                onInspect: {
+                    follow.inspectActivity()
+                    reading.followChanged(isFollowing: follow.isFollowing)
+                }
             )
                 .equatable()
                 .id(entry.id)
+                .environment(\.chatReadingRowID, entry.id)
                 .modifier(ChatTailRowMeasure(id: entry.id, isTail: entry.id == tailRow))
+                .chatReadingMarker(rowID: entry.id, .row)
         }
     }
 
@@ -326,14 +416,6 @@ final class ChatTailRowSize {
         defer { last = measured }
         guard let last, last.id == measured.id else { return false }
         return abs(measured.height - last.height) > 0.5
-    }
-}
-
-private struct ChatTailPositionKey: PreferenceKey {
-    static var defaultValue: CGFloat? { nil }
-
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        value = nextValue() ?? value
     }
 }
 

@@ -12,6 +12,7 @@ import UIKit
 ///     -controls                     buttons for what happens on the host's side
 ///     -theme custom                 a host app's own faces and colors
 ///     -width <points>               the conversation in a narrower column
+///     -readingDrift <scenario>  paused reading replay; see `ReadingDriftOptions`
 ///     -replay <workload>            a streaming replay; see `ReplayOptions`
 ///     -identityCheck                selection and identity checks; see `IdentityCheckOptions`
 @main
@@ -20,7 +21,13 @@ struct GalleryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            if let replay = ReplayOptions(arguments) {
+            if arguments.contains("-readingDriftMatrix") {
+                ReadingDriftMatrix()
+            } else if arguments.contains("-readingSourceMatrix") {
+                ReadingDriftMatrix(options: ReadingDriftOptions.sourceMatrix)
+            } else if let drift = ReadingDriftOptions(arguments) {
+                ReadingDriftScreen(options: drift)
+            } else if let replay = ReplayOptions(arguments) {
                 ReplayScreen(options: replay)
             } else if let identity = IdentityCheckOptions(arguments) {
                 IdentityCheckScreen(options: identity)

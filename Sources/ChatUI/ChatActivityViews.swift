@@ -1,11 +1,17 @@
 import ChatCore
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct ChatActivityDisclosure: View {
     let group: ChatActivityGroup
     let inspection: ChatActivityInspection
     let paged: Bool
     let onInspect: () -> Void
+    #if os(iOS)
+    @Environment(\.chatActivityGeometryProbe) private var geometryProbe
+    #endif
 
     var body: some View {
         let tally = ChatActivityTally(tools: group.tools)
@@ -15,6 +21,7 @@ struct ChatActivityDisclosure: View {
             scope: scope, inspection: inspection, tally: tally, detailCount: group.tools.count, paged: paged,
             title: single?.descriptor.title, status: single?.status.displayLabel, toolID: single?.id,
             symbol: single.map { toolSymbol($0.status) } ?? groupSymbol(tally),
+            readingHeaderRowID: group.id,
             offersFailureFilter: single == nil,
             firstFailedCall: { group.tools.first { $0.status == .failed }?.id },
             onInspect: onInspect
@@ -27,6 +34,13 @@ struct ChatActivityDisclosure: View {
                 toolRow(tool, in: scope)
             }
         }
+        #if os(iOS)
+        .background {
+            if let geometryProbe, geometryProbe.id == group.id {
+                ChatActivityGeometryMarker(capture: geometryProbe.capture)
+            }
+        }
+        #endif
     }
 
     private func toolRow(_ tool: ChatTool, in scope: ChatActivityInspection.Scope) -> some View {
@@ -54,6 +68,7 @@ private struct ChatActivityPanel<Detail: View, Failures: View>: View {
     var status: String?
     var toolID: String?
     let symbol: String
+    var readingHeaderRowID: String?
     var offersFailureFilter = true
     var firstFailedCall: () -> String? = { nil }
     let onInspect: () -> Void
@@ -136,6 +151,7 @@ private struct ChatActivityPanel<Detail: View, Failures: View>: View {
                     .focused($keyboardControl, equals: .failures)
                 }
             }
+            .chatReadingMarker(rowID: readingHeaderRowID, .header)
 
             if let choice {
                 if filtering {
@@ -189,6 +205,7 @@ private struct ChatToolRow: View {
     var agentPath: [String] = []
     let onInspect: () -> Void
     var onFocus: (Bool) -> Void = { _ in }
+    @Environment(\.chatReadingRowID) private var readingRowID
     @AccessibilityFocusState private var statusFocused: Bool
 
     var body: some View {
@@ -239,6 +256,7 @@ private struct ChatToolRow: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(.secondary)
+        .chatReadingMarker(rowID: readingRowID, .member(tool.id))
     }
 }
 
@@ -342,3 +360,42 @@ struct ChatAgentEventRow: View {
         }
     }
 }
+
+#if os(iOS)
+// The Gallery converts this marker's actual UIKit bounds to the window.
+// The probe adds no geometry preferences or scrolling feedback.
+private struct ChatActivityGeometryProbe {
+    let id: String
+    let capture: (UIView) -> Void
+}
+
+private struct ChatActivityGeometryProbeKey: EnvironmentKey {
+    static let defaultValue: ChatActivityGeometryProbe? = nil
+}
+
+private extension EnvironmentValues {
+    var chatActivityGeometryProbe: ChatActivityGeometryProbe? {
+        get { self[ChatActivityGeometryProbeKey.self] }
+        set { self[ChatActivityGeometryProbeKey.self] = newValue }
+    }
+}
+
+@_spi(ChatReplay) public extension View {
+    func chatReplayActivityGeometry(id: String, capture: @escaping (UIView) -> Void) -> some View {
+        environment(\.chatActivityGeometryProbe, ChatActivityGeometryProbe(id: id, capture: capture))
+    }
+}
+
+private struct ChatActivityGeometryMarker: UIViewRepresentable {
+    let capture: (UIView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let marker = UIView()
+        marker.isUserInteractionEnabled = false
+        capture(marker)
+        return marker
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+#endif

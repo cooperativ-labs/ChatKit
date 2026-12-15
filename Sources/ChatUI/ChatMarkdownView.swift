@@ -36,6 +36,7 @@ struct ChatMarkdownView: View, Equatable {
         ChatMarkdownBlocks(
             entries: feed.entries(for: text),
             version: feed.version,
+            document: feed.identity.readingDocumentID,
             style: style,
             inline: feed.identity.inline
         )
@@ -51,11 +52,12 @@ struct ChatMarkdownView: View, Equatable {
 private struct ChatMarkdownBlocks: View, Equatable {
     let entries: [ChatMarkdownIdentity.Entry]
     let version: Int
+    let document: UUID
     let style: ChatTextStyle
     let inline: (String) -> AttributedString
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.version == rhs.version && lhs.style == rhs.style && lhs.entries.count == rhs.entries.count
+        lhs.version == rhs.version && lhs.document == rhs.document && lhs.style == rhs.style && lhs.entries.count == rhs.entries.count
             && zip(lhs.entries, rhs.entries).allSatisfy { $0.id == $1.id }
     }
 
@@ -64,6 +66,9 @@ private struct ChatMarkdownBlocks: View, Equatable {
             ForEach(entries) { entry in
                 ChatMarkdownBlock(block: entry.block, startLine: entry.startLine, style: style, inline: inline)
                     .equatable()
+                    .environment(\.chatReadingTextSource, .init(
+                        document: document, blockID: entry.id, startLine: entry.startLine, block: entry.block
+                    ))
             }
         }
         .textSelection(.enabled)

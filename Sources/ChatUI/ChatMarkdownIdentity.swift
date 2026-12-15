@@ -30,6 +30,8 @@ import Foundation
 /// Comparisons are on UTF-8 bytes, so a rewrite between composed and
 /// decomposed forms of the same characters is a change.
 final class ChatMarkdownIdentity {
+    let readingDocumentID = UUID()
+
     struct Entry: Identifiable {
         let id: Int
         let block: ChatMarkdown.Block

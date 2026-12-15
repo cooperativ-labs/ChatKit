@@ -51,7 +51,31 @@ struct ChatSelectableText: View {
     }
 
     #if canImport(UIKit)
-    var body: some View { ChatTextView(lines: lines, style: style, quotable: quotable, isPrompt: isPrompt) }
+    @Environment(\.chatReadingRowID) private var readingRowID
+    @Environment(\.chatReadingTextSource) private var readingSource
+    @Environment(\.chatReadingViewport) private var readingViewport
+    @Environment(\.chatFonts) private var fonts
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @State private var readingLayout = ChatTextReadingLayout()
+
+    var body: some View {
+        ChatTextView(lines: lines, style: style, quotable: quotable, isPrompt: isPrompt,
+                     readingLayout: readingSource == nil || readingRowID == nil ? nil : readingLayout)
+            .background {
+                if let source = readingSource, let rowID = readingRowID, let readingViewport {
+                    GeometryReader { geometry in
+                        let marker = ChatReadingText.Marker(rowID: rowID, document: source.document, blockID: source.blockID)
+                        let bounds = geometry.frame(in: .named("conversation.transcript.scroll"))
+                        Color.clear.preference(key: ChatReadingGeometryKey.self, value: .init(textFrames: [
+                            marker: .init(marker: marker, source: source, bounds: bounds,
+                                          fonts: fonts, legibilityWeight: legibilityWeight,
+                                          offsetAt: { readingLayout.offset(at: $0, source: source, viewport: readingViewport) },
+                                          rectAt: { readingLayout.rect(at: $0, source: source, viewport: readingViewport) })
+                        ]))
+                    }
+                }
+            }
+    }
     #else
     @Environment(\.chatActionTarget) private var actionTarget
     @Environment(\.chatColors) private var colors
@@ -89,11 +113,76 @@ struct ChatSelectableText: View {
 #if canImport(UIKit)
 import UIKit
 
+/// Reads the existing TextKit layout without setting a selection or
+/// switching the prose view from TextKit 2 into compatibility mode.
+@MainActor
+final class ChatTextReadingLayout {
+    weak var view: UITextView?
+    var source: ChatReadingText.Source?
+
+    func offset(at point: CGPoint, source: ChatReadingText.Source, viewport: ChatReadingViewport) -> Int? {
+        guard self.source == source, let view, let origin = viewport.view,
+              let window = view.window, origin.window === window else { return nil }
+        var local = view.convert(point, from: origin)
+        guard local.y >= view.bounds.minY, local.y < view.bounds.maxY else { return nil }
+        local.x = max(local.x, view.bounds.minX + 2)
+        let text = view.textStorage.string as NSString
+        let guide = local.y + 0.5
+        // A hit at the leading edge can return the insertion position from
+        // either side of a wrap, even when the point is inside the next line.
+        // Compare both sides of that insertion against their rendered rects.
+        local.y = min(guide + 1, view.bounds.maxY)
+        guard text.length > 0,
+              let position = view.characterRange(at: local)?.start ?? view.closestPosition(to: local) else { return nil }
+        let hit = min(view.offset(from: view.beginningOfDocument, to: position), text.length - 1)
+        let rangeAt: (Int) -> NSRange
+        if case .code = source.block {
+            rangeAt = { text.lineRange(for: NSRange(location: $0, length: 0)) }
+        } else {
+            rangeAt = { text.rangeOfComposedCharacterSequence(at: $0) }
+        }
+        let range = rangeAt(hit)
+        var offsets = [range.location]
+        if range.upperBound < text.length { offsets.append(range.upperBound) }
+        if range.location > 0 { offsets.append(rangeAt(range.location - 1).location) }
+
+        var best: (offset: Int, score: (CGFloat, CGFloat))?
+        for offset in offsets {
+            guard let rect = characterRect(at: offset, in: view) else { continue }
+            let score = (max(rect.minY - guide, guide - rect.maxY, 0), abs(rect.minY - guide))
+            if let best, score >= best.score { continue }
+            best = (offset, score)
+        }
+        return best?.offset
+    }
+
+    func rect(at offset: Int, source: ChatReadingText.Source, viewport: ChatReadingViewport) -> CGRect? {
+        guard self.source == source, let view, let origin = viewport.view,
+              let window = view.window, origin.window === window,
+              let rect = characterRect(at: offset, in: view) else { return nil }
+        return view.convert(rect, to: origin)
+    }
+
+    private func characterRect(at offset: Int, in view: UITextView) -> CGRect? {
+        guard (0..<view.textStorage.length).contains(offset),
+              let start = view.position(from: view.beginningOfDocument, offset: offset) else { return nil }
+        let character = (view.textStorage.string as NSString).rangeOfComposedCharacterSequence(at: offset)
+        guard character.location == offset,
+              let end = view.position(from: start, offset: character.length),
+              let range = view.textRange(from: start, to: end) else { return nil }
+        let rect = view.selectionRects(for: range).first(where: { !$0.rect.isEmpty })?.rect
+            ?? view.caretRect(for: start)
+        guard !rect.isNull, !rect.isInfinite, rect.height > 0 else { return nil }
+        return rect
+    }
+}
+
 struct ChatTextView: UIViewRepresentable {
     let lines: [ChatSelectableText.Line]
     let style: ChatSelectableText.Style
     let quotable: Bool
     var isPrompt = false
+    var readingLayout: ChatTextReadingLayout? = nil
 
     /// Everything the attributed text is made from.
     struct Source: Equatable {
@@ -244,6 +333,8 @@ struct ChatTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        readingLayout?.view = view
+        readingLayout?.source = context.environment.chatReadingTextSource
         let source = Source(
             lines: lines,
             style: style,
@@ -294,8 +385,8 @@ struct ChatTextView: UIViewRepresentable {
     /// Puts `text` in the view. Only what follows the part identical to the
     /// text shown before is replaced, so a selection in that part stays as
     /// it is: a list gaining an item or a fence gaining a line keeps what
-    /// the reader selected above. Typography, colors and legibility are part
-    /// of every attribute, so a change to any of them replaces it all.
+    /// the reader selected above. Restyling an identical string edits only
+    /// attributes so a font or color change can preserve the selection.
     ///
     /// A selection reaching into what changed is cleared: the system would
     /// otherwise keep its range over different characters.
@@ -306,6 +397,15 @@ struct ChatTextView: UIViewRepresentable {
         let plan = ChatTextEdit.plan(from: view.textStorage.length == shown?.length ? shown : nil, to: text)
         let selection = view.selectedRange
         let storage = view.textStorage
+        if plan.unchanged < text.length, let shown, storage.length == shown.length,
+           shown.string.utf8.elementsEqual(text.string.utf8) {
+            storage.beginEditing()
+            text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+                storage.setAttributes(attributes, range: range)
+            }
+            storage.endEditing()
+            return plan.unchanged
+        }
         if plan.unchanged > 0 {
             let tail = NSRange(location: plan.unchanged, length: storage.length - plan.unchanged)
             if tail.length > 0 || text.length > plan.unchanged {

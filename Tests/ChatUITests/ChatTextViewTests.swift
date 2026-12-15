@@ -120,6 +120,19 @@ final class ChatTextViewTests: XCTestCase {
         XCTAssertEqual(view.selectedRange.length, 0)
     }
 
+    func testRestylingKeepsTheSelectedCharacters() {
+        let view = view()
+        let string = "Keep the original file"
+        let first = NSAttributedString(string: string, attributes: [.font: UIFont.systemFont(ofSize: 17)])
+        let larger = NSAttributedString(string: string, attributes: [.font: UIFont.systemFont(ofSize: 30)])
+        ChatTextView.show(first, in: view, replacing: nil)
+        let range = (string as NSString).range(of: "original")
+        view.selectedRange = range
+        ChatTextView.show(larger, in: view, replacing: first)
+        XCTAssertEqual(view.selectedRange, range)
+        XCTAssertEqual((view.attributedText.attribute(.font, at: range.location, effectiveRange: nil) as? UIFont)?.pointSize, 30)
+    }
+
     func testAGrowingFenceKeepsASelectionInItsFirstLines() {
         let view = view()
         let code: (String) -> NSAttributedString = {

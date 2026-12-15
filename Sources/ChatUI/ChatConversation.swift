@@ -105,6 +105,8 @@ public struct ChatConversation: View {
     public var body: some View {
         let _ = updateQuoteRouter()
         let _ = updateActionRouter()
+        // The transcript measures its viewport inside these insets. Banners,
+        // input and the keyboard participate in the same safe-area layout.
         ChatTranscript(snapshot: snapshot, onIntent: onIntent)
             .environment(\.chatQuoteTarget, quoteTarget)
             .safeAreaInset(edge: .top, spacing: 0) {
