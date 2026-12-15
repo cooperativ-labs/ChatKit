@@ -24,7 +24,7 @@ iOS 17 or macOS 14, and Swift tools 5.9 or later.
 ## Use
 
 ```swift
-.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "1.1.0")
+.package(url: "https://github.com/cooperativ-labs/ChatKit.git", exact: "1.2.0")
 ```
 
 The host app turns its own data into a `ChatSnapshot`, binds the draft text, and handles each `ChatIntent`:
@@ -190,15 +190,15 @@ Each app pins one exact version and moves when it is ready. Neither needs the ot
 3. In Latch, also run `swift package --package-path apps/LatchMobile update ChatKit`, so the package's own tests use the same version. `LatchMobileDictation.xcworkspace` has a `Package.resolved` of its own: resolve it too, with `-workspace`. Resolve both without `LATCH_DICTATIONKIT=0`, which removes DictationKit from the file.
 4. Run the app's tests and compare the screenshots.
 
-`LatchChatAdapter` requires `ChatCore` 1.1.0 or later, below 2.0.0: 1.1.0 is the first with quoting, and no earlier 1.x resolves. A later minor or patch release therefore needs no new Latch kit archive, and Overlord Mobile keeps the one it has. A major release does: move the adapter's range in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`, publish a kit, and move Overlord Mobile to the kit and to ChatKit in one change.
+`LatchChatAdapter` requires `ChatCore` 1.2.0 or later, below 2.0.0 (`from: "1.2.0"`): 1.2.0 is the first with where a queued message waits and what is being done to it (`location`, `activity`, `pendingSteers`) and with `offWindowPendingRequest`, so no earlier 1.x resolves. Latch Mobile's own pin is 1.2.0. A later minor or patch release needs no new Latch kit archive unless the adapter starts using what it adds, and Overlord Mobile keeps the one it has. A major release does: move the adapter's range in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`, publish a kit, and move Overlord Mobile to the kit and to ChatKit in one change.
 
 ### Taking the queue changes
 
-The queue header, the labelled Queue button, `location`, `activity`, `pendingSteers` and the layout values above are not in 1.1.0. They only add to `ChatCore`, so they belong in the next minor release, 1.2.0, which has not been tagged.
+The queue header, the labelled Queue button, `location`, `activity`, `pendingSteers`, `offWindowPendingRequest` and the layout values above are released in 1.2.0. They are not in 1.1.0. They only add to `ChatCore`.
 
 - **A host that changes nothing** compiles against it: every new property and parameter has a default. It gets the new header, button and explanations from `ChatUI`. Move its exact pin when ready.
-- **A host that sets** `location`, `activity` or `pendingSteers` needs 1.2.0 or later. In Latch that means raising the lower bound in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift` to `"1.2.0"..<"2.0.0"`, publishing a kit, and moving Overlord Mobile's kit and its ChatKit pin together. 1.2.0 satisfies the current 1.x range, so a change to the interface alone needs no new kit.
-- To try it before the tag, use the workspace described under Develop. Do not commit a path or branch dependency to either app.
+- **A host that sets** `location`, `activity`, `pendingSteers` or `offWindowPendingRequest` needs 1.2.0 or later. Both Latch manifests (`apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`) already require `from: "1.2.0"`, so Latch needs no further range change for them. Overlord Mobile moves its ChatKit pin to 1.2.0 with its kit.
+- To try something that is not yet tagged, use the workspace described under Develop. Do not commit a path or branch dependency to either app.
 
 ### Taking contextual message actions
 
@@ -206,7 +206,7 @@ The Message submenu in selectable prompts and replies copies the original messag
 
 Hold a tool’s title or status for details and Copy text. Hold a queued message for Copy text and its available queue controls. ChatKit exposes enabled actions as named accessibility actions on the text or status itself. Copy text on a failed send writes to the pasteboard and still emits the existing operation intent. Copy and tool inspection are available in read-only conversations.
 
-Contextual message actions are slated for 1.3.0, the next minor after the 1.2.0 queue release. Existing snapshot initializer calls retain the default policy. Hosts with exhaustive intent switches should handle the new case when updating their pin, including hosts that leave the policy off.
+Contextual message actions are on `main` but not in any tag: 1.2.0 does not have them. They are meant for the next minor release, which has not been tagged, so do not pin 1.2.0 expecting them. A host that sets them needs that release, and in Latch the adapter's lower bound moves to it in both manifests when the adapter first uses what it adds. Existing snapshot initializer calls retain the default policy. Hosts with exhaustive intent switches should handle the new case when updating their pin, including hosts that leave the policy off.
 
 ### Roll back
 
@@ -214,7 +214,7 @@ Set the app's exact version back to the last good tag, resolve, and commit the s
 
 Then fix ChatKit forward, under a new version. If only one commit is bad, `git revert` it on `main` and release that.
 
-Do not go below 1.1.0, the lowest version `LatchChatAdapter` accepts. Going back across a major version also means going back to the Latch kit that was built for it.
+Do not go below 1.2.0, the lowest version `LatchChatAdapter` accepts. Going back across a major version also means going back to the Latch kit that was built for it.
 
 ## License
 
