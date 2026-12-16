@@ -99,18 +99,7 @@ final class ReplayHost {
     }
 
     private static func make(_ conversationID: String, rows: [(id: String, text: String)]) -> ChatSnapshot {
-        ChatSnapshot(
-            conversationID: conversationID,
-            phase: .working,
-            turns: [ChatTurn(
-                id: "replay-prompt",
-                prompt: ChatMessage(id: "replay-prompt", role: .user, text: prompt),
-                entries: rows.map { .message(ChatMessage(id: $0.id, role: .assistant, text: $0.text)) },
-                isNewest: true
-            )],
-            paging: ChatPaging(tailID: rows.last?.id ?? "replay-prompt"),
-            input: .composer(ChatComposerState(placeholder: "Message the agent"))
-        )
+        harnessSnapshot(conversationID: conversationID, promptID: "replay-prompt", prompt: prompt, replies: rows)
     }
 }
 
@@ -169,7 +158,7 @@ final class ReplayModel {
     private(set) var result = ""
     private(set) var isPresented = true
 
-    @ObservationIgnored private var resumeContinuation: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private let gate = HarnessGate()
     @ObservationIgnored private var recorder: ReplayRecorder?
 
     init(options: ReplayOptions) {
@@ -177,8 +166,7 @@ final class ReplayModel {
     }
 
     func resume() {
-        resumeContinuation?.resume()
-        resumeContinuation = nil
+        gate.resume()
     }
 
     func revealCode() {
@@ -187,7 +175,7 @@ final class ReplayModel {
 
     private func pause(_ label: String) async {
         status = "paused:" + label
-        await withCheckedContinuation { resumeContinuation = $0 }
+        await gate.wait()
         status = "running"
     }
 
@@ -232,10 +220,7 @@ final class ReplayModel {
         status = "done"
         print("REPLAY_REPORT \(path)")
         print("REPLAY_SUMMARY \(report.headline)")
-        if options.exits {
-            try? await Task.sleep(for: .milliseconds(300))
-            exit(0)
-        }
+        if options.exits { await exitHarness() }
     }
 
     private func replay(_ workload: ChatReplayWorkload, cycle: Int) async -> ReplayReport {

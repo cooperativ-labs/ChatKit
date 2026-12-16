@@ -444,7 +444,7 @@ struct ChatTextView: UIViewRepresentable {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         ).width
-        let width = min(available, ceil(used) + 1)
+        let width = Self.unwrappedWidth(used, available: available)
         let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         return CGSize(width: width, height: ceil(height))
     }
@@ -453,7 +453,12 @@ struct ChatTextView: UIViewRepresentable {
     /// point wider than its widest line, as the view draws a line exactly
     /// as wide clipped, and the view's height rounded up to the point.
     static func unwrappedSize(_ used: CGSize, available: CGFloat) -> CGSize {
-        CGSize(width: min(available, ceil(used.width) + 1), height: ceil(used.height))
+        CGSize(width: unwrappedWidth(used.width, available: available), height: ceil(used.height))
+    }
+
+    /// The width of text that never wraps from its widest line's used width.
+    static func unwrappedWidth(_ used: CGFloat, available: CGFloat) -> CGFloat {
+        min(available, ceil(used) + 1)
     }
 
     /// Lays out the empty line after a final line break in the text's own

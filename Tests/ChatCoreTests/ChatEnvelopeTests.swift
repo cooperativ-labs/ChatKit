@@ -171,6 +171,14 @@ final class ChatEnvelopeTests: XCTestCase {
         XCTAssertEqual(tick.kind, .scheduledWake)
     }
 
+    func testOnlyUserMessagesCarryAnEnvelope() {
+        let text = "<local-command-stdout>ok</local-command-stdout>"
+        let user = ChatMessage(id: "u", role: .user, text: text)
+        let assistant = ChatMessage(id: "a", role: .assistant, text: text)
+        XCTAssertNotNil(user.envelope)
+        XCTAssertNil(assistant.envelope)
+    }
+
     func testProseStaysProse() {
         XCTAssertNil(ChatEnvelope.parse("Please fix the bug"))
         XCTAssertNil(ChatEnvelope.parse("<div>hello</div>"))

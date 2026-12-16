@@ -184,21 +184,16 @@ final class ChatTableLayoutTests: XCTestCase {
         window.rootViewController = controller
         window.isHidden = false
         defer { window.isHidden = true }
-        func settle() {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-        }
         let all = Self.parsedRows(120)
         table.rows = Array(all.prefix(100))
-        settle()
+        settleLayout(controller.view)
         // The first update after the window settles may rebuild everything.
         table.rows = Array(all.prefix(101))
-        settle()
+        settleLayout(controller.view)
         for count in 102...120 {
             let bodies = ChatTableCell.bodies, measured = ChatTableLayout.measurements
             table.rows = Array(all.prefix(count))
-            settle()
+            settleLayout(controller.view)
             XCTAssertEqual(ChatTableCell.bodies - bodies, 6, "only the new cells are built")
             XCTAssertEqual(ChatTableLayout.measurements - measured, 6, "one new row of six cells")
         }
@@ -211,23 +206,18 @@ final class ChatTableLayoutTests: XCTestCase {
         window.rootViewController = controller
         window.isHidden = false
         defer { window.isHidden = true }
-        func settle() {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            controller.view.setNeedsLayout()
-            controller.view.layoutIfNeeded()
-        }
         rows.count = 100
-        settle()
+        settleLayout(controller.view)
         for _ in 0..<20 {
             let before = ChatTableLayout.measurements
             rows.count += 1
-            settle()
+            settleLayout(controller.view)
             XCTAssertEqual(ChatTableLayout.measurements - before, 6, "one new row of six cells")
         }
         // Another type size measures everything again.
         let before = ChatTableLayout.measurements
         rows.size = .xxLarge
-        settle()
+        settleLayout(controller.view)
         XCTAssertEqual(ChatTableLayout.measurements - before, rows.count * 6)
     }
 }

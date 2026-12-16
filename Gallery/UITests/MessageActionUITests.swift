@@ -1,8 +1,8 @@
 import UIKit
 import XCTest
 
-final class MessageActionUITests: XCTestCase {
-    private let app = XCUIApplication()
+final class MessageActionUITests: XCTestCase, GalleryUITestCase {
+    let app: XCUIApplication! = XCUIApplication()
     private let prompt = "Copy the **original** prompt."
     private let confirmationTitle = "Add to the end of your draft?"
     private let reply = "Newest **reply**.\\n\\n```swift\\n    let answer = 42\\n```"
@@ -15,10 +15,6 @@ final class MessageActionUITests: XCTestCase {
         app.launchArguments = ["-scenario", scenario, "-controls", "-checkPasteboard"] + extra
         app.launch()
         XCTAssertTrue(element("host.pasteboard").waitForExistence(timeout: 10))
-    }
-
-    private func element(_ identifier: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
     private func text(_ prefix: String) -> XCUIElement {

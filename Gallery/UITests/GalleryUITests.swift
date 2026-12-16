@@ -3,8 +3,8 @@ import UIKit
 
 /// Real taps on ChatKit alone. The gallery's log lists every intent the host
 /// app heard, so "one intent per tap" is read rather than assumed.
-final class GalleryUITests: XCTestCase {
-    private var app: XCUIApplication!
+final class GalleryUITests: XCTestCase, GalleryUITestCase {
+    var app: XCUIApplication!
 
     override func setUp() {
         continueAfterFailure = false
@@ -15,10 +15,6 @@ final class GalleryUITests: XCTestCase {
         app.launchArguments = ["-scenario", scenario, "-controls"] + extra
         app.launch()
         XCTAssertTrue(element("host.log").waitForExistence(timeout: 20))
-    }
-
-    private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     /// Selectable prose is a text view, so it is found by what it says

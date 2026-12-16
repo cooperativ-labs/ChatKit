@@ -347,7 +347,7 @@ final class ReplayRecorder {
     // MARK: Copy
 
     func checkedCopy(at checkpoint: String) {
-        let expected = Self.lastCode(in: currentText) ?? ""
+        let expected = lastCodeBlock(in: currentText) ?? ""
         let pasteboard = UIPasteboard.general.string
         copies.append(.init(
             checkpoint: checkpoint,
@@ -369,13 +369,6 @@ final class ReplayRecorder {
         scroll.setContentOffset(CGPoint(x: 0, y: max(0, frame.minY - 160)), animated: false)
     }
 
-    private static func lastCode(in text: String) -> String? {
-        ChatMarkdown.blocks(from: text).reversed().lazy.compactMap { block -> String? in
-            if case .code(_, let code) = block { return code }
-            return nil
-        }.first
-    }
-
     private static func firstDifference(_ a: [UInt8], _ b: [UInt8]) -> Int? {
         if a == b { return nil }
         return Array(zip(a, b)).firstIndex { $0 != $1 } ?? min(a.count, b.count)
@@ -389,26 +382,18 @@ final class ReplayRecorder {
 
     private func textViews() -> [UITextView] {
         guard let window = window() else { return [] }
-        var found: [UITextView] = []
-        var stack: [UIView] = [window]
-        while let view = stack.popLast() {
-            if let text = view as? UITextView { found.append(text) }
-            stack.append(contentsOf: view.subviews)
-        }
-        return found
+        return GalleryViewTree.allViews(of: UITextView.self, in: [window])
     }
 
     private func transcriptScrollView() -> UIScrollView? {
         guard let window = window() else { return nil }
-        var stack: [UIView] = [window]
         var best: UIScrollView?
-        while let view = stack.popLast() {
-            if let scroll = view as? UIScrollView, !(scroll is UITextView),
+        for scroll in GalleryViewTree.allViews(of: UIScrollView.self, in: [window]) {
+            if !(scroll is UITextView),
                scroll.contentSize.width <= scroll.bounds.width + 1,
                scroll.contentSize.height > (best?.contentSize.height ?? 0) {
                 best = scroll
             }
-            stack.append(contentsOf: view.subviews)
         }
         return best
     }
@@ -423,12 +408,7 @@ final class ReplayRecorder {
     private func recordTranscript(onlyChanges: Bool = false) {
         guard active, let scroll = transcriptScrollView() else { return }
         if !onlyChanges { transcriptCommits += 1 }
-        var count = 0
-        var stack: [UIView] = scroll.subviews
-        while let view = stack.popLast() {
-            if view is UITextView, !(view as! UITextView).isEditable { count += 1 }
-            stack.append(contentsOf: view.subviews)
-        }
+        let count = GalleryViewTree.allViews(of: UITextView.self, in: scroll.subviews).filter { !$0.isEditable }.count
         let changed = (lastTextViewsInTranscript == 0) != (count == 0)
             || abs(scroll.contentSize.height - lastTranscriptHeight) > 100
         lastTextViewsInTranscript = count
@@ -443,12 +423,7 @@ final class ReplayRecorder {
     private func transcriptGeometry() -> String? {
         guard let scroll = transcriptScrollView() else { return nil }
         let inset = scroll.adjustedContentInset
-        var hosted = 0
-        var stack: [UIView] = scroll.subviews
-        while let view = stack.popLast() {
-            hosted += 1
-            stack.append(contentsOf: view.subviews)
-        }
+        let hosted = GalleryViewTree.allViews(of: UIView.self, in: scroll.subviews).count
         func f(_ value: CGFloat) -> String { String(format: "%.1f", value) }
         return "offset \(f(scroll.contentOffset.y)) content \(f(scroll.contentSize.height)) bounds \(f(scroll.bounds.height)) "
             + "inset \(f(inset.top))/\(f(inset.bottom)) maxOffset \(f(scroll.contentSize.height + inset.bottom - scroll.bounds.height)) views \(hosted)"

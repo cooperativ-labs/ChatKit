@@ -9,8 +9,8 @@ import XCTest
 /// one-shot ChatMarkdown. Whether a selection survives or the viewport holds
 /// still is measured and reported, because the targets for those belong to
 /// later changes.
-final class ReplayUITests: XCTestCase {
-    private var app: XCUIApplication!
+final class ReplayUITests: XCTestCase, GalleryUITestCase {
+    var app: XCUIApplication!
 
     override func setUp() {
         continueAfterFailure = false
@@ -22,36 +22,17 @@ final class ReplayUITests: XCTestCase {
         app.launch()
     }
 
-    private func element(_ id: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
-    }
-
     private var status: String { element("replay.status").label }
 
-    /// Waits without touching the app while it replays, then polls.
-    private func wait(for label: String, quietly seconds: TimeInterval = 0, timeout: TimeInterval) {
-        if seconds > 0 { Thread.sleep(forTimeInterval: seconds) }
-        let expectation = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "label == %@", label), object: element("replay.status")
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, "waiting for \(label), saw \(status)")
-    }
-
     private func record(_ name: String) -> String {
-        let result = element("replay.result").label
-        let attachment = XCTAttachment(string: result)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        print("REPLAY_UITEST \(name) \(result)")
-        return result
+        record(name, prefix: "REPLAY_UITEST")
     }
 
     /// The reader scrolls back up with a real drag, double-taps a word of the
     /// opening paragraph, and the reply keeps growing below.
     private func readAway(_ workload: String, pauseAt: Int, quietly seconds: TimeInterval) {
         open(["-replay", workload, "-replayMode", "away", "-replayPauseAt", String(pauseAt), "-replayRun", "uitest.away"])
-        wait(for: "paused:generation \(pauseAt)", timeout: 120)
+        waitForStatus("paused:generation \(pauseAt)", timeout: 120)
         let opening = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Keep the original file")).firstMatch
         let transcript = element("conversation.transcript")
@@ -62,7 +43,7 @@ final class ReplayUITests: XCTestCase {
         // "original" sits about a quarter of the way along the first line.
         opening.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.2)).doubleTap()
         element("replay.continue").tap()
-        wait(for: "done", quietly: seconds, timeout: 600)
+        waitForStatus("done", quietly: seconds, timeout: 600)
         let result = record("away-\(workload)")
         XCTAssertTrue(result.contains("fidelity ok"), result)
     }
@@ -80,14 +61,14 @@ final class ReplayUITests: XCTestCase {
     func testCopyTakesTheVisibleCodeBeforeAndAfterTheFenceCloses() {
         open(["-replay", "fence-closed", "-replayMode", "following", "-replayPauseAtCheckpoints", "-replayRun", "uitest.copy"])
         for checkpoint in ["copy-open", "copy-closed"] {
-            wait(for: "paused:" + checkpoint, quietly: checkpoint == "copy-open" ? 15 : 0, timeout: 600)
+            waitForStatus("paused:" + checkpoint, quietly: checkpoint == "copy-open" ? 15 : 0, timeout: 600)
             element("replay.revealCode").tap()
             let copy = element("conversation.code.copy")
             XCTAssertTrue(copy.waitForExistence(timeout: 30))
             copy.tap()
             element("replay.continue").tap()
         }
-        wait(for: "done", timeout: 600)
+        waitForStatus("done", timeout: 600)
         let result = record("copy-fence")
         XCTAssertTrue(result.contains("copy copy-open ok"), result)
         XCTAssertTrue(result.contains("copy copy-closed ok"), result)
@@ -111,13 +92,13 @@ final class ReplayUITests: XCTestCase {
 
     private func cappedFenceWithTheKeyboardUp(_ extra: [String]) {
         open(["-replay", "fence-closed-capped", "-replayMode", "following", "-replayPauseAt", "1", "-replayRun", "uitest.capped"] + extra)
-        wait(for: "paused:generation 1", timeout: 60)
+        waitForStatus("paused:generation 1", timeout: 60)
         let field = element("conversation.composer.field")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "the keyboard is up")
         element("replay.continue").tap()
-        wait(for: "done", quietly: 20, timeout: 600)
+        waitForStatus("done", quietly: 20, timeout: 600)
         let result = record("capped-fence-keyboard")
         XCTAssertTrue(result.contains("fidelity ok"), result)
         // Nothing touched the transcript since: the reply is drawn.
