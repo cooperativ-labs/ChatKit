@@ -43,14 +43,6 @@ final class ChatCodeBlockLayoutTests: XCTestCase {
         return controller.view
     }
 
-    private func settle(_ root: UIView) {
-        for _ in 0..<3 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-            root.setNeedsLayout()
-            root.layoutIfNeeded()
-        }
-    }
-
     private func codeView(in view: UIView) -> UITextView? {
         if let text = view as? UITextView { return text }
         for subview in view.subviews {
@@ -77,7 +69,7 @@ final class ChatCodeBlockLayoutTests: XCTestCase {
         let full = String(ChatReplayFixtures.fenceCode().prefix(20_000)) + "\n// 🚀 日本語\n"
         model.code = String(full.prefix(300))
         let root = host(model)
-        settle(root)
+        settleLayout(root, passes: 3)
         let view = try XCTUnwrap(codeView(in: root))
         XCTAssertNil(view.textLayoutManager, "code is drawn by TextKit 1")
         XCTAssertEqual(view.bounds.size, expected(view))
@@ -90,7 +82,7 @@ final class ChatCodeBlockLayoutTests: XCTestCase {
         while end < full.count {
             end = min(full.count, end + 4_000)
             model.code = String(full.prefix(end))
-            settle(root)
+            settleLayout(root, passes: 3)
             XCTAssertIdentical(codeView(in: root), view, "the same view grows")
             XCTAssertEqual(view.text, model.code)
             XCTAssertEqual(view.bounds.size, expected(view), "\(end) characters")
@@ -99,11 +91,11 @@ final class ChatCodeBlockLayoutTests: XCTestCase {
 
         // A correction that shortens it, then a larger text size.
         model.code = String(full.prefix(1_000)) + "\n"
-        settle(root)
+        settleLayout(root, passes: 3)
         XCTAssertEqual(view.text, model.code)
         XCTAssertEqual(view.bounds.size, expected(view))
         model.size = .accessibility3
-        settle(root)
+        settleLayout(root, passes: 3)
         XCTAssertEqual(view.bounds.size, expected(view))
     }
 }

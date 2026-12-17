@@ -154,7 +154,7 @@ final class IdentityCheckModel {
     var draft = ""
     var quote: ChatQuote?
 
-    @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private let gate = HarnessGate()
 
     init(options: IdentityCheckOptions) {
         self.options = options
@@ -162,13 +162,12 @@ final class IdentityCheckModel {
     }
 
     func resume() {
-        continuation?.resume()
-        continuation = nil
+        gate.resume()
     }
 
     private func pause(_ label: String) async {
         status = "paused:" + label
-        await withCheckedContinuation { continuation = $0 }
+        await gate.wait()
         status = "running"
     }
 
@@ -193,10 +192,7 @@ final class IdentityCheckModel {
         print("IDENTITY_REPORT \(path)")
         print("IDENTITY_SUMMARY \(result)")
         for result in results { print("IDENTITY_CASE \(result.name) \(result.passed ? "pass" : "FAIL") \(result.detail)") }
-        if options.exits {
-            try? await Task.sleep(for: .milliseconds(300))
-            exit(0)
-        }
+        if options.exits { await exitHarness() }
     }
 
     // MARK: One case
@@ -290,16 +286,9 @@ final class IdentityCheckModel {
         await pause("armed")
         await settle()
         await pause("copied-then-grew")
-        let code = Self.code(in: first)
+        let code = lastCodeBlock(in: first) ?? ""
         let exact = copies.count == 2 && copies.allSatisfy { Array($0.utf8) == Array(code.utf8) }
         return ["equal": exact ? "exact" : "differs", "copies": "\(copies.count)", "codeBytes": "\(code.utf8.count)"]
-    }
-
-    private static func code(in text: String) -> String {
-        ChatMarkdown.blocks(from: text).compactMap { block -> String? in
-            if case .code(_, let code) = block { return code }
-            return nil
-        }.last ?? ""
     }
 
     // MARK: Screen helpers
@@ -312,15 +301,10 @@ final class IdentityCheckModel {
     }
 
     private static func textViews() -> [UITextView] {
-        var found: [UITextView] = []
-        func visit(_ view: UIView) {
-            if let text = view as? UITextView, !text.isEditable { found.append(text) }
-            view.subviews.forEach(visit)
-        }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            scene.windows.forEach(visit)
-        }
-        return found
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        return GalleryViewTree.allViews(of: UITextView.self, in: windows).filter { !$0.isEditable }
     }
 
     private static func textView(containing phrase: String) -> UITextView? {
@@ -329,17 +313,11 @@ final class IdentityCheckModel {
     }
 
     private static func make(_ conversationID: String, _ text: String) -> ChatSnapshot {
-        ChatSnapshot(
+        harnessSnapshot(
             conversationID: conversationID,
-            phase: .working,
-            turns: [ChatTurn(
-                id: "identity-prompt",
-                prompt: ChatMessage(id: "identity-prompt", role: .user, text: "Walk me through the migration."),
-                entries: text.isEmpty ? [] : [.message(ChatMessage(id: "identity-reply", role: .assistant, text: text))],
-                isNewest: true
-            )],
-            paging: ChatPaging(tailID: text.isEmpty ? "identity-prompt" : "identity-reply"),
-            input: .composer(ChatComposerState(placeholder: "Message the agent"))
+            promptID: "identity-prompt",
+            prompt: "Walk me through the migration.",
+            replies: text.isEmpty ? [] : [("identity-reply", text)]
         )
     }
 
