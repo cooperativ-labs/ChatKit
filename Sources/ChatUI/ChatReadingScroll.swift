@@ -12,17 +12,50 @@ struct ChatReadingScrollMetrics: Equatable {
     func targetY(delta: CGFloat) -> CGFloat {
         min(max(offset.y + delta, 0), maximumY)
     }
+
+    /// Whether the offset went up the transcript, away from the tail, since
+    /// `previous`. Content shrinking under a reader at the tail lowers the
+    /// offset too, as does the end of a bounce. Both stop at the tail, which
+    /// is anywhere within the follow threshold.
+    func movedTowardHistory(since previous: Self) -> Bool {
+        let change = offset.y - min(previous.offset.y, previous.maximumY)
+        guard change < -0.5, offset.y < maximumY - ChatTailFollowState.defaultThreshold else { return false }
+        // Rows above the viewport were measured again: the offset and the
+        // end of the content moved together.
+        return abs(change - (maximumY - previous.maximumY)) > 0.5
+    }
+
+    /// Whether the end of the content came up and took the offset with it.
+    func wasClamped(since previous: Self) -> Bool {
+        maximumY < previous.maximumY - 0.5 && offset.y >= maximumY - 0.5
+    }
 }
 
 @MainActor
 final class ChatReadingScroll {
-    var metrics: ChatReadingScrollMetrics?
+    var metrics: ChatReadingScrollMetrics? {
+        didSet {
+            guard let metrics, let oldValue, metrics.offset.y != oldValue.offset.y else { return }
+            isHeadingToHistory = metrics.movedTowardHistory(since: oldValue)
+        }
+    }
+    /// The direction of the last change of offset.
+    private(set) var isHeadingToHistory = false
     var refreshMetrics: (() -> Void)?
     var move: ((CGFloat) -> Void)?
     var platformIsTracking = false
     var platformIsMoving = false
     var gestureIsMoving = false
-    var isUserMoving: Bool { platformIsMoving || gestureIsMoving }
+    /// Whether UIKit is animating the offset, whoever asked.
+    var scrollViewIsAnimating: (() -> Bool)?
+    /// A scroll for the reader that no gesture or scroll phase reports: a
+    /// tap on the status bar, for one.
+    private(set) var isScrollingForReader = false
+    private var readerScroll: Task<Void, Never>?
+    private var onReaderMovement: (() -> Void)?
+    /// A scroll to the tail was skipped because the reader was moving.
+    var owesTailScroll = false
+    var isUserMoving: Bool { platformIsMoving || gestureIsMoving || isScrollingForReader }
     var isMoving: Bool { platformIsTracking || isUserMoving }
     var canRestore: Bool { move != nil && metrics != nil }
 
@@ -54,6 +87,44 @@ final class ChatReadingScroll {
 
     func record(_ geometry: ChatReadingGeometry) {
         self.geometry = geometry
+    }
+
+    /// Notices a scroll that UIKit runs for the reader, and reports its
+    /// start and its end like those of a drag.
+    func observeReaderScroll(isFollowing: Bool, onMovement: @escaping () -> Void) {
+        // The end is reported to the newest view, which has the newest rows.
+        onReaderMovement = onMovement
+        guard !isScrollingForReader, scrollViewIsAnimating?() == true else { return }
+        // UIKit animates the transcript's own scrolls too. Those are made
+        // only while following, and only head for the tail.
+        guard !isFollowing || isHeadingToHistory else { return }
+        isScrollingForReader = true
+        onMovement()
+        readerScroll = Task { [weak self] in
+            var stillFrames = 0
+            // The last position is published a frame after the animation.
+            while stillFrames < 2 {
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled, let self else { return }
+                stillFrames = scrollViewIsAnimating?() == true ? 0 : stillFrames + 1
+            }
+            guard let self else { return }
+            isScrollingForReader = false
+            onReaderMovement?()
+        }
+    }
+
+    /// The transcript is about to scroll to the tail. Where the reader was
+    /// last heading says nothing about that animation.
+    func willScrollToTail() {
+        isHeadingToHistory = false
+    }
+
+    func stopObservingReaderScroll() {
+        readerScroll?.cancel()
+        readerScroll = nil
+        onReaderMovement = nil
+        isScrollingForReader = false
     }
 
     func cancel() {
@@ -132,10 +203,13 @@ final class ChatReadingScroll {
         if retainsMarker, request == nil, reading.prependHint == nil, let priorMetrics,
            prior.viewport == geometry.viewport, priorMetrics.viewportSize == metrics.viewportSize,
            priorMetrics.topInset == metrics.topInset,
-           abs(priorMetrics.maximumY - metrics.maximumY) < 0.5,
-           abs(priorMetrics.offset.y - metrics.offset.y) > 0.5 {
-            // A pure offset change also covers accessibility scrolls and
-            // selection auto-scroll, which need not have a drag gesture.
+           abs(priorMetrics.offset.y - metrics.offset.y) > 0.5,
+           !metrics.wasClamped(since: priorMetrics) {
+            // An offset change that left the content in place also covers
+            // accessibility scrolls and selection auto-scroll, which need
+            // not have a drag gesture. The length of the content proves
+            // nothing: scrolling a lazy stack measures new rows, and a reply
+            // streams in below.
             let marker = sample.primary.marker
             let documentShift: CGFloat
             if let lineY, let priorLineY {
@@ -143,7 +217,9 @@ final class ChatReadingScroll {
             } else if let current = geometry.frames[marker], let previous = prior.frames[marker] {
                 documentShift = current.minY - previous.minY + metrics.offset.y - priorMetrics.offset.y
             } else {
-                documentShift = 0
+                // The anchor is no longer laid out. Only an unchanged length
+                // then says that nothing moved it.
+                documentShift = metrics.maximumY - priorMetrics.maximumY
             }
             if abs(documentShift) < 0.5 {
                 // Lazy layout can restore the offset it held just before our
@@ -290,8 +366,8 @@ private struct ChatNativeReadingScroll: ViewModifier {
                 return ChatReadingScrollMetrics(
                     offset: CGPoint(x: geometry.contentOffset.x + insets.leading,
                                     y: geometry.contentOffset.y + insets.top),
-                    maximumY: max(0, geometry.contentSize.height + insets.top + insets.bottom
-                                  - geometry.containerSize.height),
+                    // Unlike a UIKit bounds, the container leaves out the insets.
+                    maximumY: max(0, geometry.contentSize.height - geometry.containerSize.height),
                     viewportSize: geometry.containerSize,
                     topInset: insets.top
                 )
@@ -323,8 +399,13 @@ import UIKit
 
 /// Mounted in the vertical content, as a sibling of the rows. Its nearest
 /// enclosing scroll view can only be the transcript, even inside a host scroller.
-struct ChatLegacyReadingScroll: UIViewRepresentable {
+///
+/// Before iOS 18 this drives the position as well. Later it only says when
+/// UIKit animates the offset, which SwiftUI's scroll phases leave out for a
+/// tap on the status bar.
+struct ChatPlatformReadingScroll: UIViewRepresentable {
     let scroll: ChatReadingScroll
+    let drivesPosition: Bool
     let onMovement: () -> Void
 
     func makeUIView(context: Context) -> Marker {
@@ -336,6 +417,7 @@ struct ChatLegacyReadingScroll: UIViewRepresentable {
 
     func updateUIView(_ marker: Marker, context: Context) {
         marker.scroll = scroll
+        marker.drivesPosition = drivesPosition
         marker.onMovement = onMovement
         marker.connect()
     }
@@ -346,6 +428,7 @@ struct ChatLegacyReadingScroll: UIViewRepresentable {
 
     final class Marker: UIView {
         weak var scroll: ChatReadingScroll?
+        var drivesPosition = false
         var onMovement: (() -> Void)?
         private weak var transcript: UIScrollView?
         private var motionLink: CADisplayLink?
@@ -363,6 +446,10 @@ struct ChatLegacyReadingScroll: UIViewRepresentable {
             guard let transcript = ancestor as? UIScrollView, self.transcript !== transcript else { return }
             disconnect()
             self.transcript = transcript
+            if #available(iOS 17.4, *) {
+                scroll.scrollViewIsAnimating = { [weak transcript] in transcript?.isScrollAnimating == true }
+            }
+            guard drivesPosition else { return }
             scroll.move = { [weak self, weak transcript] y in
                 guard let self, let transcript, self.isDescendant(of: transcript),
                       self.window != nil, !self.dragging(transcript),
@@ -418,6 +505,8 @@ struct ChatLegacyReadingScroll: UIViewRepresentable {
             motionLink = nil
             transcript?.panGestureRecognizer.removeTarget(self, action: #selector(observeMotion))
             transcript = nil
+            scroll?.scrollViewIsAnimating = nil
+            guard drivesPosition else { return }
             scroll?.move = nil
             scroll?.metrics = nil
             scroll?.refreshMetrics = nil

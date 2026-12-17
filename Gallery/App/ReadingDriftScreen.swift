@@ -105,6 +105,13 @@ struct ReadingDriftScreen: View {
         .onGeometryChange(for: CGSize.self, of: \.size) { _ in
             if running, scenarioApplied, options.scenario == .rotation { mark("windowResized") }
         }
+        .task {
+            guard options.streamsFromLaunch else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                fixture.generation += 1
+            }
+        }
         .onDisappear {
             replay?.cancel()
             probe.stopRecording()

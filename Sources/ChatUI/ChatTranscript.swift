@@ -122,8 +122,12 @@ private struct ChatTranscriptContent: View {
                 .frame(maxWidth: .infinity)
                 .background {
                     #if os(iOS)
-                    if #unavailable(iOS 18) {
-                        ChatLegacyReadingScroll(scroll: readingScroll, onMovement: readingMovementChanged)
+                    if #available(iOS 18, *) {
+                        ChatPlatformReadingScroll(scroll: readingScroll, drivesPosition: false,
+                                                  onMovement: { readingMovementChanged(proxy) })
+                    } else {
+                        ChatPlatformReadingScroll(scroll: readingScroll, drivesPosition: true,
+                                                  onMovement: { readingMovementChanged(proxy) })
                     }
                     #endif
                 }
@@ -131,7 +135,7 @@ private struct ChatTranscriptContent: View {
             #if canImport(UIKit)
             .environment(\.chatReadingViewport, readingViewport)
             #endif
-            .chatReadingScroll(readingScroll, onMovement: readingMovementChanged)
+            .chatReadingScroll(readingScroll, onMovement: { readingMovementChanged(proxy) })
             .coordinateSpace(name: "conversation.transcript.scroll")
             // Dragging down through the keyboard pulls it away with the finger,
             // as in Messages; releasing above its top edge brings it back.
@@ -185,6 +189,8 @@ private struct ChatTranscriptContent: View {
                 if tail.resized(measured) { keepTailInView(proxy) }
             }
             .onPreferenceChange(ChatReadingGeometryKey.self) { geometry in
+                readingScroll.refreshMetrics?()
+                readingScroll.observeReaderScroll(isFollowing: follow.isFollowing) { readingMovementChanged(proxy) }
                 reading.record(geometry)
                 readingScroll.record(geometry)
                 if follow.isFollowing || readingScroll.isMoving || !readingScroll.canRestore {
@@ -202,23 +208,26 @@ private struct ChatTranscriptContent: View {
                         guard !readingScroll.gestureIsMoving,
                               abs(drag.translation.height) >= abs(drag.translation.width) else { return }
                         readingScroll.gestureIsMoving = true
-                        readingMovementChanged()
+                        readingMovementChanged(proxy)
                     }
             )
             .onChange(of: dragIsActive) { _, active in
                 if !active {
                     userIsDragging = false
                     readingScroll.gestureIsMoving = false
-                    readingMovementChanged()
+                    readingMovementChanged(proxy)
                 }
             }
             .accessibilityIdentifier("conversation.transcript")
             .onAppear {
-                guard !paging.hasNewer, let row = tailRow else { return }
+                // Also runs when the conversation comes back from under
+                // another screen. A reader who had left the tail stays put.
+                guard follow.isFollowing, !paging.hasNewer, let row = tailRow else { return }
                 proxy.scrollTo(row, anchor: .bottom)
             }
             .onDisappear {
                 readingScroll.cancel()
+                readingScroll.stopObservingReaderScroll()
                 reading.invalidate()
             }
             .overlay(alignment: .bottomTrailing) {
@@ -251,15 +260,26 @@ private struct ChatTranscriptContent: View {
             }
             .onChange(of: paging.tailID) { _, id in
                 guard id != nil else { return }
-                apply(follow.itemsAppended(tailIsRendered: !paging.hasNewer, reduceMotion: reduceMotion), proxy)
+                let action = follow.itemsAppended(tailIsRendered: !paging.hasNewer, reduceMotion: reduceMotion)
+                guard !readerIsMoving else {
+                    if action != .none { readingScroll.owesTailScroll = true }
+                    return
+                }
+                apply(action, proxy)
             }
         }
     }
 
-    private func readingMovementChanged() {
+    private func readingMovementChanged(_ proxy: ScrollViewProxy) {
         reading.movementChanged(isMoving: readingScroll.isUserMoving)
         if readingScroll.isMoving { readingScroll.cancel() }
+        guard !readerIsMoving, readingScroll.owesTailScroll else { return }
+        readingScroll.owesTailScroll = false
+        keepTailInView(proxy)
     }
+
+    /// A finger is on the transcript, or it still moves from one.
+    private var readerIsMoving: Bool { userIsDragging || readingScroll.isMoving }
 
     private func reportTail(_ geometry: ChatReadingGeometry) {
         guard let bottom = geometry.tailBottom, viewportHeight > 0 else { return }
@@ -271,7 +291,9 @@ private struct ChatTranscriptContent: View {
         }
         follow.viewportMoved(
             distanceFromBottom: max(0, Double(distance)),
-            isUserDriven: userIsDragging
+            // A flick moves the transcript mostly after the finger has left
+            // it. Growth of the tail meanwhile is not the reader leaving.
+            isUserDriven: userIsDragging || (readingScroll.isUserMoving && readingScroll.isHeadingToHistory)
         )
         reading.followChanged(isFollowing: follow.isFollowing)
     }
@@ -283,10 +305,15 @@ private struct ChatTranscriptContent: View {
     }
 
     /// Scrolls to the newest row again after it, or the space for it, changed
-    /// size. Nothing new arrived, so a reader elsewhere is told nothing, and a
-    /// finger on the transcript is never pulled against.
+    /// size. Nothing new arrived, so a reader elsewhere is told nothing. A
+    /// scroll of the reader's is never pulled against: if it ends at the
+    /// tail, this is done then.
     private func keepTailInView(_ proxy: ScrollViewProxy) {
-        guard follow.isFollowing, !userIsDragging, !paging.hasNewer else { return }
+        guard follow.isFollowing, !paging.hasNewer else { return }
+        guard !readerIsMoving else {
+            readingScroll.owesTailScroll = true
+            return
+        }
         apply(.scrollToTail(animated: !reduceMotion), proxy)
     }
 
@@ -359,6 +386,7 @@ private struct ChatTranscriptContent: View {
             proxy.scrollTo(row, anchor: .top)
         case .scrollToTail(let animated):
             guard let row = tailRow else { return }
+            readingScroll.willScrollToTail()
             if animated {
                 withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(row, anchor: .bottom) }
             } else {

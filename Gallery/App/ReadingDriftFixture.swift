@@ -23,6 +23,8 @@ struct ReadingDriftOptions {
     let scenario: Scenario
     let customFont: Bool
     let target: Target
+    /// `-driftStream`: the tail streams all the time, without a measurement.
+    var streamsFromLaunch = false
 
     static let matrix = [
         Self(.local), Self(.fetched), Self(.repeatedHint),
@@ -55,6 +57,7 @@ struct ReadingDriftOptions {
         let target: Target = arguments.contains("-driftActivity") ? .activity
             : arguments.contains("-driftProse") ? .prose : .code
         self.init(scenario, target: target, customFont: arguments.contains("-driftCustomFont"))
+        streamsFromLaunch = arguments.contains("-driftStream")
     }
 
 }
