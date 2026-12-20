@@ -21,7 +21,9 @@ public struct ChatSnapshot: Equatable, Sendable {
     public var turnControls: ChatTurnControls
     /// Tasks the agent left running behind the conversation.
     public var backgroundTaskCount: Int
-    /// Model, effort, permission mode and context usage, when known.
+    /// Other facts about the session in a line, such as effort, permission
+    /// mode and cost. A host that sets `modelName` or `contextUsage` leaves
+    /// those out of it.
     public var sessionFacts: String?
     /// Sends whose outcome needs the person.
     public var operations: [ChatOperation]
@@ -38,6 +40,11 @@ public struct ChatSnapshot: Equatable, Sendable {
     /// eligibility and answer attempt, and clear it on resolution or loss
     /// of access. This value never creates a transcript row.
     public var offWindowPendingRequest: ChatRequest? = nil
+    /// The model, as a person would read it. Drawn as a chip.
+    public var modelName: String? = nil
+    /// How full the model's context is. Nil when the host does not know,
+    /// which draws no meter rather than an empty one.
+    public var contextUsage: ChatContextUsage? = nil
 
     public init(
         conversationID: String,

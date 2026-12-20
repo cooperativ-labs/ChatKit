@@ -279,16 +279,15 @@ public struct ChatConversation: View {
                     .foregroundStyle(.secondary)
                     .padding(.vertical, 4)
             }
-            if let facts = snapshot.sessionFacts {
-                Text(facts)
-                    .chatFont(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 2)
-                    .chatColumn()
-                    .accessibilityIdentifier("conversation.sessionFacts")
+            if snapshot.modelName != nil || snapshot.contextUsage != nil || snapshot.sessionFacts != nil {
+                ChatSessionBar(
+                    modelName: snapshot.modelName,
+                    contextUsage: snapshot.contextUsage,
+                    facts: snapshot.sessionFacts
+                )
+                .padding(.horizontal, 20)
+                .padding(.top, 2)
+                .chatColumn()
             }
             // With a request pending the composer is replaced by its choices,
             // so the stop control keeps its own row there. Otherwise it lives

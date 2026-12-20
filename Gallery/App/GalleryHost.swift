@@ -40,6 +40,8 @@ enum GalleryScenario: String, CaseIterable {
     case useAsDraft
     case messageActionsReadOnly
     case messageActionsFailedSend
+    /// A model chip, a context meter and the remaining facts.
+    case sessionFacts
 }
 
 /// The smallest host app that keeps ChatKit's promises: it re-checks each
@@ -524,6 +526,10 @@ final class GalleryHost {
             )]
         case .minimal:
             composer = ChatComposerState()
+        case .sessionFacts:
+            snapshot.modelName = "Haiku 5.5"
+            snapshot.contextUsage = ChatContextUsage(percent: 62)
+            snapshot.sessionFacts = "medium effort · Plan mode"
         case .quoting:
             snapshot.turns = (1...6).map { turn("turn\($0)", prompt: "Question \($0)", reply: "Reply to \($0)\n\n" + reply) }
             snapshot.turns.append(ChatTurn(

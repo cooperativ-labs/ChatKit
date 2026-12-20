@@ -147,6 +147,10 @@ Both apps can draw the same scenes. Compare them after any change to a layout:
 swift Scripts/compare-screenshots.swift /tmp/chat/compared /tmp/chat/latch /tmp/chat/overlord
 ```
 
+### Session facts
+
+ChatKit 1.4.0 adds a model chip and context meter above the input. Set `ChatSnapshot.modelName` and `contextUsage` independently. Leave unknown values nil to hide them. Use `sessionFacts` for the remaining details such as effort and cost.
+
 ### Measure streaming
 
 `ChatReplay` holds deterministic streaming workloads: mixed Markdown paced and in bursts, a 4,096-line Swift fence, a 400-row table, corrections, structural edits, a conversation switch, loss of access and a Unicode corpus. The fence and the table also come capped as Latch Hub caps a long message (`fence-closed-capped`, `table-large-capped`): once past 16 KiB each snapshot keeps the start and a sliding end, so it rewrites the reply instead of extending it. It is Foundation-only, so a host app can replay the same snapshots through its own mapping. The gallery replays one when launched with `-replay <workload>` and writes a JSON report of stage times, main-thread turns, frames, freshness, memory, viewport drift, selection and fidelity against one-shot `ChatMarkdown`.
@@ -190,14 +194,14 @@ Each app pins one exact version and moves when it is ready. Neither needs the ot
 3. In Latch, also run `swift package --package-path apps/LatchMobile update ChatKit`, so the package's own tests use the same version. `LatchMobileDictation.xcworkspace` has a `Package.resolved` of its own: resolve it too, with `-workspace`. Resolve both without `LATCH_DICTATIONKIT=0`, which removes DictationKit from the file.
 4. Run the app's tests and compare the screenshots.
 
-`LatchChatAdapter` requires `ChatCore` 1.2.0 or later, below 2.0.0 (`from: "1.2.0"`): 1.2.0 is the first with where a queued message waits and what is being done to it (`location`, `activity`, `pendingSteers`) and with `offWindowPendingRequest`, so no earlier 1.x resolves. Latch Mobile's own pin is 1.2.0. A later minor or patch release needs no new Latch kit archive unless the adapter starts using what it adds, and Overlord Mobile keeps the one it has. A major release does: move the adapter's range in `apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`, publish a kit, and move Overlord Mobile to the kit and to ChatKit in one change.
+The Latch adapter for the session meter requires ChatCore 1.4.0 or later within 1.x. Move both Latch manifests together, rebuild the LatchMobile kit and update the kit checksum in Overlord Mobile along with the exact ChatKit pin. Hosts that only set `sessionFacts` still render text.
 
 ### Taking the queue changes
 
 The queue header, the labelled Queue button, `location`, `activity`, `pendingSteers`, `offWindowPendingRequest` and the layout values above are released in 1.2.0. They are not in 1.1.0. They only add to `ChatCore`.
 
 - **A host that changes nothing** compiles against it: every new property and parameter has a default. It gets the new header, button and explanations from `ChatUI`. Move its exact pin when ready.
-- **A host that sets** `location`, `activity`, `pendingSteers` or `offWindowPendingRequest` needs 1.2.0 or later. Both Latch manifests (`apps/LatchMobile/Package.swift` and `apps/LatchMobile/Tools/Distribution/Package.swift`) already require `from: "1.2.0"`, so Latch needs no further range change for them. Overlord Mobile moves its ChatKit pin to 1.2.0 with its kit.
+- **A host that sets** `location`, `activity`, `pendingSteers` or `offWindowPendingRequest` needs 1.2.0 or later. The 1.4.0 adapter also includes those queue fields.
 - To try something that is not yet tagged, use the workspace described under Develop. Do not commit a path or branch dependency to either app.
 
 ### Taking contextual message actions
