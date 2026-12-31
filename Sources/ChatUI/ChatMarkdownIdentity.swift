@@ -246,11 +246,19 @@ final class ChatMarkdownIdentity {
     }
 
     private static func same(_ a: String, _ b: String) -> Bool {
-        a.utf8.count == b.utf8.count && a.utf8.elementsEqual(b.utf8)
+        a.utf8Equal(b)
     }
 
     private static func same(_ a: [String], _ b: [String]) -> Bool {
         a.count == b.count && zip(a, b).allSatisfy { same($0, $1) }
+    }
+}
+
+extension String {
+    /// Whether both strings have the same UTF-8 bytes. Unlike `==`, composed
+    /// and decomposed forms of the same characters differ.
+    func utf8Equal(_ other: String) -> Bool {
+        utf8.count == other.utf8.count && utf8.elementsEqual(other.utf8)
     }
 }
 
@@ -298,7 +306,7 @@ private struct ByteKey: Hashable {
     init(_ text: String) { self.text = text }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.text.utf8.count == rhs.text.utf8.count && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        lhs.text.utf8Equal(rhs.text)
     }
 
     func hash(into hasher: inout Hasher) {
