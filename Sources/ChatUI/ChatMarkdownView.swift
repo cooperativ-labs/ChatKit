@@ -28,7 +28,7 @@ struct ChatMarkdownView: View, Equatable {
     @State private var feed = ChatMarkdownFeed()
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.style == rhs.style && lhs.text.utf8.count == rhs.text.utf8.count && lhs.text.utf8.elementsEqual(rhs.text.utf8)
+        lhs.style == rhs.style && lhs.text.utf8Equal(rhs.text)
     }
 
     var body: some View {
@@ -217,7 +217,7 @@ struct ChatCodeBlock: View {
 
     private var copied: Bool {
         guard let copiedCode else { return false }
-        return copiedCode.utf8.count == code.utf8.count && copiedCode.utf8.elementsEqual(code.utf8)
+        return copiedCode.utf8Equal(code)
     }
 
     var body: some View {

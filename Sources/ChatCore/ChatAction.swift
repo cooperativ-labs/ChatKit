@@ -131,7 +131,7 @@ public enum ChatActionMenu {
                   }) else { return [] }
             return [.init(.copyCode), .init(.copyMessage)]
         case .tool(let id):
-            guard snapshot.containsActionTool(id: id) else { return [] }
+            guard snapshot.actionTool(id: id) != nil else { return [] }
             return [.init(.showDetails, showsDetails: screen.showsToolDetails), .init(.copyText)]
         case .waiting(let id):
             guard let message = snapshot.waiting.first(where: { $0.id == id }) else { return [] }
@@ -184,7 +184,8 @@ public enum ChatActionMenu {
     }
 }
 
-private extension ChatSnapshot {
+package extension ChatSnapshot {
+    /// The turn prompt or message entry that a message or code action targets.
     func actionMessage(id: String) -> ChatMessage? {
         for turn in turns {
             if let prompt = turn.prompt, prompt.id == id { return prompt }
@@ -195,22 +196,26 @@ private extension ChatSnapshot {
         return nil
     }
 
-    func containsActionTool(id: String) -> Bool {
-        turns.contains { turn in
-            turn.entries.contains { entry in
+    /// The first tool with this ID, in an activity group or a nested event.
+    func actionTool(id: String) -> ChatTool? {
+        for turn in turns {
+            for entry in turn.entries {
                 switch entry {
-                case .activity(let group): group.tools.contains { $0.id == id }
-                case .event(let event): event.containsActionTool(id: id)
-                default: false
+                case .activity(let group):
+                    if let tool = group.tools.first(where: { $0.id == id }) { return tool }
+                case .event(let event):
+                    if let tool = event.actionTool(id: id) { return tool }
+                default: break
                 }
             }
         }
+        return nil
     }
 }
 
 private extension ChatAgentEvent {
-    func containsActionTool(id: String) -> Bool {
-        if case .tool(let tool) = content, tool.id == id { return true }
-        return children.contains { $0.containsActionTool(id: id) }
+    func actionTool(id: String) -> ChatTool? {
+        if case .tool(let tool) = content, tool.id == id { return tool }
+        return children.lazy.compactMap { $0.actionTool(id: id) }.first
     }
 }
