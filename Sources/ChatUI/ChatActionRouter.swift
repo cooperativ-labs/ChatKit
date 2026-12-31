@@ -79,10 +79,10 @@ final class ChatActionRouter {
         let text: String
         switch (kind, target) {
         case (.copyMessage, .message(let id)), (.copyMessage, .code(let id, _)):
-            guard let message = snapshot.messageForAction(id) else { return nil }
+            guard let message = snapshot.actionMessage(id: id) else { return nil }
             text = message.text
         case (.copyCode, .code(let id, let line)):
-            guard let message = snapshot.messageForAction(id),
+            guard let message = snapshot.actionMessage(id: id),
                   let block = ChatMarkdown.sourcedBlocks(from: message.text).first(where: {
                       $0.lines.lowerBound == line
                   }), case .code(_, let code) = block.block else { return nil }
@@ -91,7 +91,7 @@ final class ChatActionRouter {
             guard let message = snapshot.waiting.first(where: { $0.id == id }) else { return nil }
             text = message.text
         case (.copyText, .tool(let id)):
-            guard let tool = snapshot.toolForAction(id) else { return nil }
+            guard let tool = snapshot.actionTool(id: id) else { return nil }
             text = tool.summary
         case (.showDetails, .tool):
             guard let toggleDetails else { return nil }
@@ -128,7 +128,7 @@ final class ChatActionRouter {
         case (.edit, .waiting(let id)):
             onIntent(.editWaiting(messageID: id))
         case (.useAsDraft, .message(let id)):
-            guard let message = snapshot?.messageForAction(id) else { return nil }
+            guard let message = snapshot?.actionMessage(id: id) else { return nil }
             onIntent(.useAsDraft(messageID: id, text: message.text))
         default:
             return nil
@@ -153,38 +153,6 @@ extension ChatSnapshot {
             }
         }
         return nil
-    }
-
-    fileprivate func messageForAction(_ id: String) -> ChatMessage? {
-        for turn in turns {
-            if let prompt = turn.prompt, prompt.id == id { return prompt }
-            for entry in turn.entries {
-                if case .message(let message) = entry, message.id == id { return message }
-            }
-        }
-        return nil
-    }
-
-    fileprivate func toolForAction(_ id: String) -> ChatTool? {
-        for turn in turns {
-            for entry in turn.entries {
-                switch entry {
-                case .activity(let group):
-                    if let tool = group.tools.first(where: { $0.id == id }) { return tool }
-                case .event(let event):
-                    if let tool = event.toolForAction(id) { return tool }
-                default: break
-                }
-            }
-        }
-        return nil
-    }
-}
-
-private extension ChatAgentEvent {
-    func toolForAction(_ id: String) -> ChatTool? {
-        if case .tool(let tool) = content, tool.id == id { return tool }
-        return children.lazy.compactMap { $0.toolForAction(id) }.first
     }
 }
 
